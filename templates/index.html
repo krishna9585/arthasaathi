@@ -3,37 +3,61 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArthaSaathi - AI Budget &amp; Expense Coach</title>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <title>ArthaSaathi — Smart Student Budget Assistant</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <style>
-    *, *::before, *::after {
-      box-sizing: border-box;
+    :root {
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --surface-muted: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --primary: #0f766e;
+      --primary-hover: #0d625b;
+      --primary-soft: #ccfbf1;
+      --accent: #0284c7;
+      --success: #059669;
+      --success-soft: #d1fae5;
+      --warning: #d97706;
+      --warning-soft: #fef3c7;
+      --danger: #dc2626;
+      --danger-soft: #fee2e2;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 6px 18px rgba(15, 23, 42, 0.06);
+      --radius: 14px;
     }
 
+    * { box-sizing: border-box; }
     body {
       margin: 0;
-      background: #F3F7F4;
-      color: #111827;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      font-size: 14px;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
       line-height: 1.5;
     }
 
-    /* Header */
-    .site-header {
-      background: #FFFFFF;
-      border-bottom: 1px solid #E2E8F0;
+    .app-shell {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 16px;
     }
 
-    .header-inner {
-      max-width: 1240px;
-      margin: 0 auto;
-      padding: 14px 20px;
+    .topbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
       gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 16px;
     }
 
     .brand {
@@ -42,1621 +66,1380 @@
       gap: 12px;
     }
 
-    .logo-square {
-      width: 38px;
-      height: 38px;
-      border-radius: 10px;
-      background: #16A34A;
-      color: #FFFFFF;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 19px;
-      font-weight: 700;
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #0f766e, #0284c7);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 18px;
       flex-shrink: 0;
     }
 
     .brand-title {
-      font-size: 19px;
-      font-weight: 700;
-      color: #111827;
-      line-height: 1.2;
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
     }
 
     .brand-sub {
-      font-size: 12px;
-      color: #64748B;
-    }
-
-    .header-actions {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .user-pill {
-      background: #DCFCE7;
-      color: #15803D;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 5px 11px;
-      border-radius: 999px;
-    }
-
-    .btn-outline {
-      background: #FFFFFF;
-      color: #111827;
-      border: 1px solid #E2E8F0;
-      border-radius: 8px;
-      padding: 7px 12px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-    }
-
-    .btn-outline:hover {
-      background: #F8FAFC;
-      border-color: #CBD5E1;
-    }
-
-    .btn-outline.active {
-      background: #DCFCE7;
-      color: #15803D;
-      border-color: #16A34A;
-    }
-
-    /* Main Grid: 55% Chat Left, 45% Dashboard Right */
-    main {
-      max-width: 1240px;
-      margin: 0 auto;
-      padding: 20px;
-      display: grid;
-      grid-template-columns: 55fr 45fr;
-      gap: 20px;
-      align-items: start;
-    }
-
-    .left-col {
-      position: sticky;
-      top: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      min-width: 0;
-    }
-
-    .right-col {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      min-width: 0;
-    }
-
-    /* Cards */
-    .card {
-      background: #FFFFFF;
-      border: 1px solid #E2E8F0;
-      border-radius: 14px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-      padding: 18px;
-      width: 100%;
-    }
-
-    .card-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-
-    .card-title {
       margin: 0;
-      font-size: 16px;
-      font-weight: 700;
-      color: #111827;
+      font-size: 12.5px;
+      color: var(--text-muted);
     }
 
-    .muted {
-      font-size: 12px;
-      color: #64748B;
-    }
-
-    /* Chat Card */
-    .chat-card {
-      padding: 0;
-      overflow: hidden;
-    }
-
-    .chat-head {
-      padding: 14px 18px;
-      border-bottom: 1px solid #E2E8F0;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      background: #FFFFFF;
-    }
-
-    .quick-chips {
+    .topbar-meta {
       display: flex;
       flex-wrap: wrap;
-      gap: 7px;
-      padding: 10px 16px;
-      border-bottom: 1px solid #E2E8F0;
-      background: #F8FAFC;
-    }
-
-    .chip {
-      background: #FFFFFF;
-      color: #15803D;
-      border: 1px solid #CBD5E1;
-      border-radius: 999px;
-      padding: 5px 12px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .chip:hover {
-      background: #DCFCE7;
-      border-color: #16A34A;
-    }
-
-    .chat-messages {
-      height: 360px;
-      overflow-y: auto;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      background: #FFFFFF;
-    }
-
-    .msg {
-      max-width: 85%;
-      padding: 10px 14px;
-      border-radius: 12px;
-      font-size: 14px;
-      word-wrap: break-word;
-    }
-
-    .msg-user {
-      align-self: flex-end;
-      background: #DCFCE7;
-      color: #14532D;
-      border-bottom-right-radius: 4px;
-    }
-
-    .msg-bot {
-      align-self: flex-start;
-      background: #F1F5F9;
-      color: #111827;
-      border-bottom-left-radius: 4px;
-    }
-
-    .msg-status {
-      align-self: flex-start;
-      background: #F8FAFC;
-      color: #15803D;
-      border: 1px dashed #16A34A;
-      font-size: 13px;
-      padding: 7px 12px;
-      border-radius: 10px;
-      display: inline-flex;
       align-items: center;
-      gap: 7px;
-    }
-
-    .rec-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #DC2626;
-      display: inline-block;
-    }
-
-    /* Approval Card */
-    .approval-card {
-      align-self: flex-start;
-      width: 100%;
-      max-width: 370px;
-      background: #FFFBEB;
-      border: 1px solid #FCD34D;
-      border-radius: 12px;
-      padding: 12px 14px;
-    }
-
-    .approval-title {
-      font-size: 13px;
-      font-weight: 700;
-      color: #B45309;
-      margin-bottom: 8px;
-    }
-
-    .approval-fields {
-      display: grid;
-      grid-template-columns: 88px 1fr;
-      gap: 8px 10px;
-      align-items: center;
-      font-size: 13px;
-      margin-bottom: 10px;
-    }
-
-    .approval-input,
-    .approval-select {
-      width: 100%;
-      padding: 6px 8px;
-      border: 1px solid #CBD5E1;
-      border-radius: 8px;
-      font-size: 13px;
-      color: #111827;
-      background: #FFFFFF;
-    }
-
-    .approval-actions {
-      display: flex;
       gap: 8px;
     }
 
-    .btn-confirm {
-      flex: 1;
-      background: #16A34A;
-      color: #FFFFFF;
-      border: none;
-      border-radius: 8px;
-      padding: 8px 12px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .btn-confirm:hover:not(:disabled) {
-      background: #15803D;
-    }
-
-    .btn-cancel {
-      flex: 1;
-      background: #E2E8F0;
-      color: #111827;
-      border: none;
-      border-radius: 8px;
-      padding: 8px 12px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .btn-cancel:hover:not(:disabled) {
-      background: #CBD5E1;
-    }
-
-    .btn-confirm:disabled,
-    .btn-cancel:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-
-    /* OCR Debug */
-    .ocr-debug {
-      align-self: flex-start;
-      width: 100%;
-      max-width: 370px;
-      background: #F8FAFC;
-      border: 1px solid #E2E8F0;
-      border-radius: 8px;
-      padding: 6px 10px;
-      font-size: 12px;
-    }
-
-    .ocr-debug summary {
-      cursor: pointer;
-      font-weight: 600;
-    }
-
-    .ocr-debug pre {
-      margin: 6px 0 0;
-      white-space: pre-wrap;
-      word-break: break-word;
-      max-height: 110px;
-      overflow-y: auto;
-      font-size: 11px;
-    }
-
-    /* Input Row */
-    .chat-input-row {
-      display: flex;
+    .pill {
+      display: inline-flex;
       align-items: center;
-      gap: 7px;
-      padding: 12px 14px;
-      border-top: 1px solid #E2E8F0;
-      background: #FFFFFF;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
     }
 
-    .chat-input-row input[type="text"] {
-      flex: 1;
-      min-width: 0;
-      padding: 9px 12px;
-      border: 1px solid #CBD5E1;
-      border-radius: 8px;
-      font-size: 14px;
-      color: #111827;
-      outline: none;
+    .pill.storage-local, .pill.ai-ready {
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+      color: #065f46;
     }
 
-    .chat-input-row input[type="text"]:focus {
-      border-color: #16A34A;
+    .pill.storage-demo, .pill.ai-fallback {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #92400e;
     }
 
-    .btn-icon {
-      width: 36px;
-      height: 36px;
-      border-radius: 8px;
-      background: #F8FAFC;
-      color: #334155;
-      border: 1px solid #CBD5E1;
+    .pill.ai-error {
+      background: #fee2e2;
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+
+    .pill.ai-untested {
+      background: #e0f2fe;
+      border-color: #bae6fd;
+      color: #075985;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
+      gap: 6px;
+      transition: background 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
     }
 
-    .btn-icon:hover {
-      background: #DCFCE7;
-      border-color: #16A34A;
-      color: #15803D;
-    }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-    .btn-icon.listening {
-      background: #DC2626;
-      color: #FFFFFF;
-      border-color: #DC2626;
-    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
 
-    .btn-lang {
-      background: #F8FAFC;
-      color: #111827;
-      border: 1px solid #CBD5E1;
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      flex-shrink: 0;
+    .btn-secondary {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text);
     }
+    .btn-secondary:hover:not(:disabled) { background: var(--surface-muted); }
 
-    .btn-lang:hover {
-      background: #DCFCE7;
-      border-color: #16A34A;
+    .btn-danger-outline {
+      background: #fff;
+      border-color: #fecaca;
+      color: var(--danger);
     }
+    .btn-danger-outline:hover:not(:disabled) { background: var(--danger-soft); }
 
-    .btn-send {
-      background: #16A34A;
-      color: #FFFFFF;
-      border: none;
-      border-radius: 8px;
-      padding: 9px 16px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-
-    .btn-send:hover {
-      background: #15803D;
-    }
-
-    /* Collapsed Agent Result */
-    .agent-details {
-      padding: 12px 16px;
-    }
-
-    .agent-details summary {
-      cursor: pointer;
-      font-size: 12px;
-      font-weight: 600;
-      color: #64748B;
-    }
-
-    .agent-result-body {
-      margin: 10px 0 0;
-      padding: 10px;
-      background: #F8FAFC;
-      border: 1px solid #E2E8F0;
-      border-radius: 8px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
-      color: #334155;
-      overflow-x: auto;
-    }
-
-    /* Right Column: 4 Summary Cards (2x2 grid) */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 12px;
-      width: 100%;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
     }
 
     .kpi-card {
-      background: #FFFFFF;
-      border: 1px solid #E2E8F0;
-      border-radius: 14px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-      padding: 14px 16px;
-    }
-
-    .kpi-label {
-      font-size: 12px;
-      color: #64748B;
-      margin-bottom: 4px;
-    }
-
-    .kpi-value {
-      font-size: 24px;
-      font-weight: 700;
-      color: #111827;
-      line-height: 1.2;
-    }
-
-    .kpi-value.green {
-      color: #16A34A;
-    }
-
-    .kpi-sub {
-      font-size: 11px;
-      color: #64748B;
-      margin-top: 2px;
-    }
-
-    /* Budget Streak */
-    .streak-card {
-      background: #DCFCE7;
-      border: 1px solid #BBF7D0;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 18px;
-    }
-
-    .streak-card.over {
-      background: #FEE2E2;
-      border-color: #FECACA;
-    }
-
-    .streak-title {
-      font-size: 14px;
-      font-weight: 700;
-      color: #111827;
-    }
-
-    .streak-msg {
-      font-size: 13px;
-      color: #15803D;
-    }
-
-    .streak-card.over .streak-msg {
-      color: #DC2626;
-    }
-
-    .streak-badge {
-      background: #16A34A;
-      color: #FFFFFF;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 4px 11px;
-      border-radius: 999px;
-      white-space: nowrap;
-    }
-
-    .streak-card.over .streak-badge {
-      background: #DC2626;
-    }
-
-    /* Category Budgets */
-    .cat-list {
-      display: flex;
-      flex-direction: column;
-      gap: 13px;
-    }
-
-    .cat-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-
-    .cat-name {
-      font-size: 14px;
-      font-weight: 600;
-      color: #111827;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .near-badge {
-      background: #DC2626;
-      color: #FFFFFF;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 999px;
-    }
-
-    .cat-nums {
-      font-size: 13px;
-      color: #475569;
-      font-weight: 600;
-    }
-
-    .bar-track {
-      width: 100%;
-      height: 8px;
-      background: #E2E8F0;
-      border-radius: 999px;
-      overflow: hidden;
-    }
-
-    .bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      background: #16A34A;
-    }
-
-    .bar-fill.amber { background: #D97706; }
-    .bar-fill.danger { background: #DC2626; }
-
-    /* Savings Goal */
-    .savings-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 8px;
-      margin-bottom: 8px;
-      flex-wrap: wrap;
-    }
-
-    .savings-main {
-      font-size: 14px;
-      font-weight: 700;
-      color: #16A34A;
-    }
-
-    .whatif-box {
-      margin-top: 12px;
-      padding-top: 12px;
-      border-top: 1px solid #E2E8F0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow-sm);
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
 
-    .whatif-head {
+    .kpi-card.highlight {
+      border-color: #99f6e4;
+      background: linear-gradient(180deg, #ffffff 0%, #f0fdfa 100%);
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
       display: flex;
       justify-content: space-between;
+      align-items: center;
+    }
+
+    .kpi-value {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .kpi-sub {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--primary);
+      transition: width 0.3s ease, background 0.2s ease;
+    }
+
+    .progress-fill.warning { background: var(--warning); }
+    .progress-fill.danger { background: var(--danger); }
+
+    .alerts-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .alert-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: 12px;
       font-size: 13px;
+      border: 1px solid transparent;
+    }
+
+    .alert-banner.danger { background: var(--danger-soft); border-color: #fecaca; color: #991b1b; }
+    .alert-banner.warning { background: var(--warning-soft); border-color: #fde68a; color: #92400e; }
+    .alert-banner.info { background: #e0f2fe; border-color: #bae6fd; color: #075985; }
+
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fcfcfd;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .card-body {
+      padding: 16px;
+    }
+
+    .chat-feed {
+      height: 360px;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #f8fafc;
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 90%;
+    }
+
+    .msg-row.user { align-self: flex-end; align-items: flex-end; }
+    .msg-row.agent { align-self: flex-start; align-items: flex-start; }
+
+    .msg-bubble {
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    .msg-row.user .msg-bubble {
+      background: var(--primary);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg-row.agent .msg-bubble {
+      background: #fff;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .msg-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 4px;
+      padding: 0 4px;
+    }
+
+    .chat-alert-pill {
+      margin-top: 6px;
+      padding: 7px 10px;
+      border-radius: 9px;
+      font-size: 12px;
+      border: 1px solid #bae6fd;
+      background: #f0f9ff;
+      color: #0c4a6e;
+    }
+
+    /* Simulation Card inside Chat */
+    .sim-card {
+      margin-top: 8px;
+      border: 1px solid #7dd3fc;
+      background: #f0f9ff;
+      border-radius: 12px;
+      padding: 12px;
+      width: 100%;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .sim-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #0c4a6e;
+    }
+
+    .sim-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .sim-box {
+      background: #fff;
+      border: 1px solid #e0f2fe;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+
+    .sim-box strong {
+      display: block;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+
+    .approval-card {
+      margin: 0 16px 14px;
+      border: 2px solid #f59e0b;
+      background: #fffbeb;
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: var(--shadow-md);
+      animation: fadeSlideIn 0.2s ease;
+    }
+
+    .approval-card.over-budget {
+      border-color: var(--danger);
+      background: #fef2f2;
+    }
+
+    .approval-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .approval-badge {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #fef3c7;
+      color: #92400e;
+    }
+
+    .approval-card.over-budget .approval-badge {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+
+    .approval-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 12px;
+      font-size: 12.5px;
+      background: rgba(255, 255, 255, 0.78);
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      margin-bottom: 10px;
+    }
+
+    .approval-field strong {
+      display: block;
+      font-size: 11px;
+      color: var(--text-muted);
       font-weight: 600;
     }
 
-    .whatif-slider {
-      width: 100%;
-      accent-color: #16A34A;
+    .over-budget-warning {
+      background: #fee2e2;
+      border: 1px solid #fca5a5;
+      color: #991b1b;
+      padding: 9px 11px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      margin-bottom: 10px;
+    }
+
+    .over-budget-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+      font-weight: 600;
       cursor: pointer;
     }
 
-    /* Donut Chart */
-    .donut-wrap {
-      height: 220px;
+    .approval-actions {
       display: flex;
-      align-items: center;
-      gap: 20px;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    .chips-bar {
+      display: flex;
       flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 16px 0;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
     }
 
-    .donut-svg-box {
-      position: relative;
-      width: 140px;
-      height: 140px;
-      flex-shrink: 0;
+    .chip-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
     }
 
-    .donut-center {
-      position: absolute;
-      inset: 0;
+    .chip-btn:hover {
+      background: var(--primary-soft);
+      border-color: #5eead4;
+    }
+
+    .composer {
+      display: flex;
+      gap: 8px;
+      padding: 12px 16px 14px;
+      background: var(--surface);
+    }
+
+    .composer input {
+      flex: 1;
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 13px;
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+
+    .composer input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+    }
+
+    .timeline-list {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      pointer-events: none;
+      gap: 10px;
+      max-height: 340px;
+      overflow-y: auto;
     }
 
-    .donut-center-lbl {
-      font-size: 11px;
-      color: #64748B;
-    }
-
-    .donut-center-val {
-      font-size: 16px;
-      font-weight: 700;
-      color: #111827;
-    }
-
-    .donut-legend {
-      flex: 1;
-      min-width: 150px;
+    .timeline-item {
       display: grid;
-      grid-template-columns: repeat(2, minmax(105px, 1fr));
-      gap: 10px 12px;
+      grid-template-columns: 24px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      animation: fadeSlideIn 0.18s ease;
     }
 
-    .legend-item {
+    .tl-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 800;
+      margin-top: 1px;
+    }
+
+    .tl-dot.completed { background: var(--success-soft); color: var(--success); }
+    .tl-dot.waiting_approval { background: var(--warning-soft); color: var(--warning); }
+    .tl-dot.failed { background: var(--danger-soft); color: var(--danger); }
+
+    .tl-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .tl-title { font-size: 13px; font-weight: 700; }
+
+    .tl-badges {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+    }
+
+    .tool-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: #e0f2fe;
+      color: #0369a1;
+      font-weight: 600;
+    }
+
+    .dur-tag { font-size: 11px; color: var(--text-muted); }
+    .tl-desc { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+    .tl-result {
+      font-size: 12px;
+      color: var(--text);
+      margin-top: 4px;
+      padding: 4px 8px;
+      background: #fff;
+      border-radius: 6px;
+      border: 1px solid #e2e8f0;
+    }
+
+    .cat-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .cat-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
       font-size: 13px;
     }
 
-    .legend-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-
-    /* Recent Expenses */
-    .expense-list {
-      display: flex;
-      flex-direction: column;
-    }
-
-    .expense-row {
+    .cat-row-head {
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      padding: 10px 0;
-      border-bottom: 1px solid #F1F5F9;
-      gap: 10px;
-    }
-
-    .expense-row:first-child { padding-top: 0; }
-    .expense-row:last-child { border-bottom: none; padding-bottom: 0; }
-
-    .expense-note {
-      font-size: 14px;
       font-weight: 600;
-      color: #111827;
     }
 
-    .expense-right {
+    .chart-wrap {
+      height: 190px;
+      position: relative;
       display: flex;
       align-items: center;
+      justify-content: center;
+    }
+
+    .tx-list {
+      display: flex;
+      flex-direction: column;
       gap: 8px;
+      max-height: 290px;
+      overflow-y: auto;
+    }
+
+    .tx-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-muted);
+    }
+
+    .tx-left { min-width: 0; }
+
+    .tx-note {
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tx-sub { font-size: 11.5px; color: var(--text-muted); }
+
+    .tx-amount {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text);
       flex-shrink: 0;
     }
 
-    .cat-tag {
+    .empty-state {
+      text-align: center;
+      padding: 20px 12px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    .badge-status {
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 700;
       padding: 2px 8px;
       border-radius: 999px;
-      background: #DCFCE7;
-      color: #15803D;
     }
 
-    .expense-amt {
-      font-size: 14px;
-      font-weight: 700;
-      color: #111827;
+    .badge-healthy { background: var(--success-soft); color: #065f46; }
+    .badge-warning { background: var(--warning-soft); color: #92400e; }
+    .badge-danger { background: var(--danger-soft); color: #991b1b; }
+
+    @keyframes fadeSlideIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
     }
 
-    footer {
-      text-align: center;
-      font-size: 12px;
-      color: #64748B;
-      margin: 8px 0 24px;
-      padding: 0 20px;
+    @media (max-width: 1024px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .workspace-grid { grid-template-columns: 1fr; }
     }
 
-    /* Mobile Single Column */
-    @media (max-width: 900px) {
-      main {
-        grid-template-columns: 1fr;
-      }
-      .left-col {
-        position: static;
-      }
+    @media (max-width: 560px) {
+      .app-shell { padding: 10px; }
+      .kpi-grid { grid-template-columns: 1fr; }
+      .approval-grid, .sim-grid { grid-template-columns: 1fr; }
+      .chat-feed { height: 300px; }
     }
   </style>
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-inner">
+  <div class="app-shell">
+    <header class="topbar">
       <div class="brand">
-        <div class="logo-square">₹</div>
+        <div class="brand-mark">₹</div>
         <div>
-          <div class="brand-title">ArthaSaathi</div>
-          <div class="brand-sub">AI Budget &amp; Expense Coach</div>
-        </div>
-      </div>
-      <div class="header-actions">
-        <span class="user-pill" id="user-name-pill">Student</span>
-        <button class="btn-outline" id="voice-reply-toggle" type="button">Voice Reply: Off</button>
-        <a class="btn-outline" href="/api/report.csv" download="arthasaathi_monthly_report.csv">Download CSV</a>
-        <button class="btn-outline" id="reset-btn" type="button">Reset Demo</button>
-      </div>
-    </div>
-  </header>
-
-  <main>
-    <!-- Left Column (55%): Chat + Collapsed Agent Result -->
-    <div class="left-col">
-      <section class="card chat-card">
-        <div class="chat-head">
-          <h2 class="card-title">Expense Assistant</h2>
-          <span class="muted">English &amp; Telugu-English</span>
-        </div>
-
-        <div class="quick-chips">
-          <button class="chip" type="button" data-prompt="Spent 120 on lunch">Spent 120 on lunch</button>
-          <button class="chip" type="button" data-prompt="Ee month food ki entha kharchu chesa?">Food spent?</button>
-          <button class="chip" type="button" data-prompt="50 bus">50 bus</button>
-          <button class="chip" type="button" data-prompt="undo">Undo</button>
-        </div>
-
-        <div class="chat-messages" id="chat-messages">
-          <div class="msg msg-bot">
-            Namaste! Tell me what you spent, for example: "Spent 120 on lunch", "50 bus", or ask "Ee month food ki entha kharchu chesa?".
-          </div>
-        </div>
-
-        <form class="chat-input-row" id="chat-form">
-          <input
-            id="chat-input"
-            type="text"
-            placeholder="Type e.g. 'Spent 120 on lunch' or '50 bus'..."
-            autocomplete="off"
-          />
-          <button class="btn-icon" id="mic-btn" type="button" title="Voice input (en-IN)" aria-label="Voice input">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
-            </svg>
-          </button>
-          <label class="btn-icon" for="bill-upload" title="Scan bill photo (OCR)" aria-label="Scan bill photo">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
-              <circle cx="12" cy="13" r="3"/>
-            </svg>
-          </label>
-          <input id="bill-upload" type="file" accept="image/*" hidden />
-          <button class="btn-lang" id="voice-lang-btn" type="button" title="Switch voice language (EN = en-IN, TE = te-IN)">EN</button>
-          <button class="btn-send" type="submit">Send</button>
-        </form>
-      </section>
-
-      <details class="card agent-details">
-        <summary>Agent Result (for demo)</summary>
-        <pre class="agent-result-body" id="agent-result-json">{
-  "status": "ready",
-  "suggestion": "Try: 'Spent 120 on lunch'"
-}</pre>
-      </details>
-    </div>
-
-    <!-- Right Column (45%): Dashboard -->
-    <div class="right-col">
-      <!-- 1. Summary Cards -->
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label">Monthly Budget</div>
-          <div class="kpi-value" id="kpi-budget">₹5,000</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Total Spent</div>
-          <div class="kpi-value" id="kpi-spent">₹0</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Remaining</div>
-          <div class="kpi-value green" id="kpi-remaining">₹0</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Safe to Spend Today</div>
-          <div class="kpi-value green" id="kpi-safe">₹0</div>
-          <div class="kpi-sub" id="kpi-days">per day</div>
+          <h1 class="brand-title">ArthaSaathi</h1>
+          <p class="brand-sub">AI Budget Assistant for Students • Phase 2 Gemini Planner &amp; Simulator</p>
         </div>
       </div>
 
-      <!-- 2. Budget Streak -->
-      <section class="card streak-card" id="streak-card">
-        <div>
-          <div class="streak-title">Budget streak</div>
-          <div class="streak-msg" id="streak-msg">Checking monthly budget...</div>
-        </div>
-        <span class="streak-badge" id="streak-badge">On Track</span>
-      </section>
+      <div class="topbar-meta">
+        <span class="pill" id="monthPill">--</span>
+        <span class="pill" id="aiModePill">--</span>
+        <span class="pill" id="storagePill" title="Active persistence mode">--</span>
+        <button class="btn btn-danger-outline" id="undoHeaderBtn" type="button" onclick="undoLastExpense()">
+          ↩ Undo Last
+        </button>
+      </div>
+    </header>
 
-      <!-- 3. Category Budgets -->
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Category Budgets</h2>
-        </div>
-        <div class="cat-list" id="category-list"></div>
-      </section>
+    <div class="alerts-stack" id="alertsContainer"></div>
 
-      <!-- 4. Savings Goal -->
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Savings Goal</h2>
-          <span class="muted" id="savings-pct">40%</span>
+    <section class="kpi-grid" aria-label="Financial Summary">
+      <article class="kpi-card">
+        <div class="kpi-label">
+          <span>Monthly Budget</span>
+          <span id="utilizationBadge" class="badge-status badge-healthy">0%</span>
         </div>
-        <div class="savings-top">
-          <span class="savings-main" id="savings-saved">Saved ₹200 of ₹500</span>
-          <span class="muted" id="savings-remaining">Remaining ₹300</span>
+        <div class="kpi-value" id="kpiBudget">₹5,000</div>
+        <div class="progress-track">
+          <div class="progress-fill" id="budgetProgressFill" style="width: 0%"></div>
         </div>
-        <div class="bar-track">
-          <div class="bar-fill" id="savings-bar" style="width: 40%;"></div>
-        </div>
+        <div class="kpi-sub" id="kpiBudgetSub">Monthly student cap</div>
+      </article>
 
-        <div class="whatif-box">
-          <div class="whatif-head">
-            <label for="daily-saving-slider">What-if daily saving</label>
-            <span id="daily-saving-val">₹50/day</span>
+      <article class="kpi-card">
+        <div class="kpi-label">
+          <span>Total Expenses</span>
+          <span id="txCountBadge" class="pill" style="padding:2px 8px;font-size:11px;">0 tx</span>
+        </div>
+        <div class="kpi-value" id="kpiSpent">₹0</div>
+        <div class="kpi-sub" id="kpiTopCategorySub">No expenses logged yet</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">
+          <span>Remaining Balance</span>
+          <span id="balanceStatusBadge" class="badge-status badge-healthy">Healthy</span>
+        </div>
+        <div class="kpi-value" id="kpiRemaining">₹5,000</div>
+        <div class="kpi-sub" id="kpiRemainingSub">Available for this month</div>
+      </article>
+
+      <article class="kpi-card highlight">
+        <div class="kpi-label">
+          <span>Safe-to-Spend Today</span>
+          <span id="daysLeftBadge" class="pill" style="padding:2px 8px;font-size:11px;">-- days</span>
+        </div>
+        <div class="kpi-value" id="kpiSafeSpend">₹0</div>
+        <div class="kpi-sub" id="kpiSafeSub">Daily allowance vs savings-safe spend</div>
+      </article>
+    </section>
+
+    <main class="workspace-grid">
+      <div class="stack">
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">💬 Tanglish AI Financial Agent</h2>
+            <span class="pill" style="font-size:11px;">Approval Gate: &gt; ₹300</span>
           </div>
-          <input
-            id="daily-saving-slider"
-            class="whatif-slider"
-            type="range"
-            min="10"
-            max="200"
-            step="10"
-            value="50"
-          />
-          <div class="muted" id="whatif-result">
-            At ₹50/day, remaining ₹300 completes in 6 days.
-          </div>
-        </div>
-      </section>
 
-      <!-- 5. Spending Breakdown -->
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Spending Breakdown</h2>
-        </div>
-        <div class="donut-wrap">
-          <div class="donut-svg-box">
-            <svg viewBox="0 0 180 180" width="140" height="140" id="donut-svg"></svg>
-            <div class="donut-center">
-              <span class="donut-center-lbl">Total</span>
-              <span class="donut-center-val" id="donut-total">₹0</span>
+          <div class="chat-feed" id="chatFeed">
+            <div class="msg-row agent">
+              <div class="msg-bubble">
+                Namaste! Nenu ArthaSaathi 😊. Ippudu Gemini AI structured planning + What-If simulation kuda ready ga undi!<br /><br />
+                Try: <strong>"lunch ki 150"</strong>, <strong>"Movie ki 500 spend chesthe?"</strong>, or <strong>"Ee nela savings goal complete avuthundha? Friends tho movie ki 400 kharchu cheyacha?"</strong>
+              </div>
+              <div class="msg-meta">ArthaSaathi • Phase 2 Agent</div>
             </div>
           </div>
-          <div class="donut-legend" id="donut-legend"></div>
-        </div>
-      </section>
 
-      <!-- 6. Recent Expenses -->
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Recent Expenses</h2>
-          <span class="muted" id="expense-count">0 items</span>
-        </div>
-        <div class="expense-list" id="recent-expenses"></div>
-      </section>
-    </div>
-  </main>
+          <div id="approvalMount"></div>
 
-  <footer>
-    ArthaSaathi AI Agent Prototype • Educational personal budgeting only (no bank connection, stocks, loans, or investment advice).
-  </footer>
+          <div class="chips-bar" aria-label="Quick examples">
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('lunch ki 150')">lunch ki 150</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('friends tho movie ki 400')">friends tho movie ki 400</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('Movie ki 500 spend chesthe?')">Movie ki 500 spend chesthe?</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('phone 12000 konthe em avuthundi')">phone 12000 konthe em avuthundi</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('Ee nela savings goal complete avuthundha? Friends tho movie ki 400 kharchu cheyacha?')">Goal + Movie 400?</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense 120 ga edit chey')">edit last to 120</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense delete chey')">last expense delete chey</button>
+          </div>
+
+          <form class="composer" id="chatForm" onsubmit="handleChatSubmit(event)">
+            <input
+              id="chatInput"
+              type="text"
+              maxlength="500"
+              placeholder="Ask in Tanglish, Telugu, or English... e.g. 'Movie ki 500 spend chesthe?'"
+              autocomplete="off"
+              required
+            />
+            <button class="btn btn-primary" id="sendBtn" type="submit">Send</button>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">⚡ Agent Execution Timeline</h2>
+            <span class="pill" id="timelineMetaPill" style="font-size:11px;">Waiting for action</span>
+          </div>
+          <div class="card-body">
+            <div class="timeline-list" id="timelineList">
+              <div class="empty-state">
+                Send a message or click Undo to watch real AI planning and backend tool calls execute step-by-step.
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">🎯 Savings Goal Progress</h2>
+            <span id="savingsStatusBadge" class="badge-status badge-healthy">On Track</span>
+          </div>
+          <div class="card-body">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+              <strong id="savingsGoalName" style="font-size:14px;">Monthly Student Savings</strong>
+              <span id="savingsGoalNumbers" style="font-size:13px;font-weight:700;">₹0 / ₹1,500</span>
+            </div>
+            <div class="progress-track" style="margin-top:8px;">
+              <div class="progress-fill" id="savingsProgressFill" style="width:0%"></div>
+            </div>
+            <p class="kpi-sub" id="savingsGoalSub" style="margin:8px 0 0;">--</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">📊 Category Breakdown</h2>
+            <span class="pill" id="activeCatsPill" style="font-size:11px;">0 categories</span>
+          </div>
+          <div class="card-body">
+            <div class="chart-wrap" id="chartWrap">
+              <canvas id="categoryChart"></canvas>
+              <div class="empty-state" id="chartEmpty" style="display:none;">
+                Add an expense to see category distribution.
+              </div>
+            </div>
+            <div class="cat-list" id="categoryList"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">🧾 Recent Transactions</h2>
+            <button class="btn btn-secondary" id="undoCardBtn" type="button" onclick="undoLastExpense()" style="padding:5px 10px;font-size:12px;">
+              Undo Last
+            </button>
+          </div>
+          <div class="card-body">
+            <div class="tx-list" id="txList"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
 
   <script>
-    const chatMessages = document.getElementById("chat-messages");
-    const chatForm = document.getElementById("chat-form");
-    const chatInput = document.getElementById("chat-input");
-    const agentResultEl = document.getElementById("agent-result-json");
-    const resetBtn = document.getElementById("reset-btn");
-    const micBtn = document.getElementById("mic-btn");
-    const voiceLangBtn = document.getElementById("voice-lang-btn");
-    const voiceReplyToggle = document.getElementById("voice-reply-toggle");
-    const billUpload = document.getElementById("bill-upload");
-    const dailySavingSlider = document.getElementById("daily-saving-slider");
-    const dailySavingVal = document.getElementById("daily-saving-val");
-    const whatifResult = document.getElementById("whatif-result");
+    const INITIAL_DASHBOARD = {{ initial_dashboard | tojson }};
+    let currentDashboard = INITIAL_DASHBOARD;
+    let categoryChartInstance = null;
+    let isBusy = false;
+    let timelineRenderToken = 0;
 
-    let voiceReplyEnabled = false;
-    let voiceLang = "en-IN";
-    let activeRecognition = null;
-    let isListening = false;
-    let noSpeechRetried = false;
-    let shouldStopManually = false;
-    let retryPending = false;
-    let listeningStatusEl = null;
-    let currentRemainingToSave = 300;
-
-    const DONUT_COLORS = {
-      Food: "#16A34A",
-      Travel: "#0284C7",
-      Shopping: "#D97706",
-      Others: "#64748B",
-    };
-
-    function fmtINR(num) {
-      return "₹" + Number(num).toLocaleString("en-IN");
-    }
-
-    function speakReply(text) {
-      if (!voiceReplyEnabled || !("speechSynthesis" in window)) return;
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text.replace(/₹/g, "rupees "));
-        utter.lang = voiceLang;
-        utter.rate = 1.0;
-        window.speechSynthesis.speak(utter);
-      } catch (e) {}
-    }
-
-    function appendMessage(text, sender) {
-      const div = document.createElement("div");
-      div.className = `msg ${sender === "user" ? "msg-user" : "msg-bot"}`;
-      div.textContent = text;
-      chatMessages.appendChild(div);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
-      if (sender === "bot") {
-        speakReply(text);
-      }
-    }
-
-    function appendApprovalCard(pending) {
-      const card = document.createElement("div");
-      card.className = "approval-card";
-
-      const title = document.createElement("div");
-      title.className = "approval-title";
-      title.textContent = "Confirm Expense";
-
-      const fields = document.createElement("div");
-      fields.className = "approval-fields";
-
-      const amtLabel = document.createElement("span");
-      amtLabel.className = "muted";
-      amtLabel.textContent = "Amount (₹)";
-
-      const amountInput = document.createElement("input");
-      amountInput.type = "number";
-      amountInput.className = "approval-input";
-      amountInput.min = "1";
-      amountInput.step = "0.01";
-      amountInput.value = pending.amount;
-
-      const catLabel = document.createElement("span");
-      catLabel.className = "muted";
-      catLabel.textContent = "Category";
-
-      const categorySelect = document.createElement("select");
-      categorySelect.className = "approval-select";
-      ["Food", "Travel", "Shopping", "Others"].forEach((cat) => {
-        const opt = document.createElement("option");
-        opt.value = cat;
-        opt.textContent = cat;
-        if (cat === pending.category) opt.selected = true;
-        categorySelect.appendChild(opt);
+    function formatINR(val) {
+      const num = Number(val || 0);
+      const absStr = Math.abs(num).toLocaleString("en-IN", {
+        minimumFractionDigits: Number.isInteger(num) ? 0 : 2,
+        maximumFractionDigits: 2,
       });
-
-      const noteLabel = document.createElement("span");
-      noteLabel.className = "muted";
-      noteLabel.textContent = "Note";
-
-      const noteVal = document.createElement("span");
-      noteVal.textContent = pending.note;
-
-      fields.appendChild(amtLabel);
-      fields.appendChild(amountInput);
-      fields.appendChild(catLabel);
-      fields.appendChild(categorySelect);
-      fields.appendChild(noteLabel);
-      fields.appendChild(noteVal);
-
-      const actions = document.createElement("div");
-      actions.className = "approval-actions";
-
-      const confirmBtn = document.createElement("button");
-      confirmBtn.type = "button";
-      confirmBtn.className = "btn-confirm";
-      confirmBtn.textContent = "Confirm";
-
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "btn-cancel";
-      cancelBtn.textContent = "Cancel";
-
-      async function handleDecision(action) {
-        const chosenAmount = Number(amountInput.value);
-        const chosenCategory = categorySelect.value;
-
-        if (action === "confirm" && (!chosenAmount || chosenAmount <= 0)) {
-          appendMessage("Please enter a valid amount greater than 0 before confirming.", "bot");
-          return;
-        }
-
-        confirmBtn.disabled = true;
-        cancelBtn.disabled = true;
-        amountInput.disabled = true;
-        categorySelect.disabled = true;
-        title.textContent = action === "confirm" ? "Confirmed" : "Cancelled";
-
-        try {
-          const res = await fetch("/api/confirm", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action,
-              amount: chosenAmount,
-              category: chosenCategory,
-              note: pending.note,
-            }),
-          });
-          const data = await res.json();
-          appendMessage(data.reply, "bot");
-          if (data.agent_result) {
-            agentResultEl.textContent = JSON.stringify(data.agent_result, null, 2);
-          }
-          if (data.dashboard) {
-            renderDashboard(data.dashboard);
-          }
-        } catch (err) {
-          appendMessage("Something went wrong while confirming. Please try again.", "bot");
-        }
-      }
-
-      confirmBtn.addEventListener("click", () => handleDecision("confirm"));
-      cancelBtn.addEventListener("click", () => handleDecision("cancel"));
-
-      actions.appendChild(confirmBtn);
-      actions.appendChild(cancelBtn);
-      card.appendChild(title);
-      card.appendChild(fields);
-      card.appendChild(actions);
-
-      chatMessages.appendChild(card);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
+      return (num < 0 ? "-₹" : "₹") + absStr;
     }
 
-    function renderDonutChart(categories, totalSpent) {
-      const svg = document.getElementById("donut-svg");
-      const legend = document.getElementById("donut-legend");
-      document.getElementById("donut-total").textContent = fmtINR(totalSpent);
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
 
-      svg.innerHTML = "";
-      legend.innerHTML = "";
+    function generateRequestId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+      return "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 9);
+    }
 
-      const radius = 58;
-      const circumference = 2 * Math.PI * radius;
+    function updateDashboardState(dashboard) {
+      if (!dashboard) return;
+      currentDashboard = dashboard;
 
-      if (!totalSpent || totalSpent <= 0) {
-        const bgCircle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-        bgCircle.setAttribute("cx", "90");
-        bgCircle.setAttribute("cy", "90");
-        bgCircle.setAttribute("r", String(radius));
-        bgCircle.setAttribute("fill", "none");
-        bgCircle.setAttribute("stroke", "#E2E8F0");
-        bgCircle.setAttribute("stroke-width", "20");
-        svg.appendChild(bgCircle);
+      const b = dashboard.budget;
+      const s = dashboard.safe_to_spend;
+      const g = dashboard.savings_goal;
+      const st = dashboard.storage;
+
+      document.getElementById("monthPill").textContent = b.month_label;
+
+      const aiPill = document.getElementById("aiModePill");
+      const gs = dashboard.gemini_status || {
+        configured: Boolean(dashboard.gemini_configured),
+        state: dashboard.gemini_configured ? "untested" : "unconfigured",
+        last_error: null,
+        model: null,
+      };
+      if (gs.state === "active") {
+        aiPill.textContent = `🧠 Gemini AI Ready (${gs.model})`;
+        aiPill.className = "pill ai-ready";
+        aiPill.title = `Last Gemini call succeeded using ${gs.model}`;
+      } else if (gs.state === "fallback") {
+        aiPill.textContent = `⚠️ Fallback Active (${gs.last_error || "gemini_error"})`;
+        aiPill.className = "pill ai-error";
+        aiPill.title = `GEMINI_API_KEY is set, but ${gs.model} failed (${gs.last_error}). Using local fallback.`;
+      } else if (gs.state === "untested") {
+        aiPill.textContent = "🔑 Gemini Key Set (Not Tested Yet)";
+        aiPill.className = "pill ai-untested";
+        aiPill.title = `Send a message to verify Gemini model ${gs.model}.`;
       } else {
-        let offset = 0;
-        categories.forEach((cat) => {
-          const val = Number(cat.spent) || 0;
-          const share = val / totalSpent;
-          const dashLen = share * circumference;
-
-          if (val > 0) {
-            const seg = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-            seg.setAttribute("cx", "90");
-            seg.setAttribute("cy", "90");
-            seg.setAttribute("r", String(radius));
-            seg.setAttribute("fill", "none");
-            seg.setAttribute("stroke", DONUT_COLORS[cat.category] || "#16A34A");
-            seg.setAttribute("stroke-width", "20");
-            seg.setAttribute("stroke-dasharray", `${dashLen} ${circumference - dashLen}`);
-            seg.setAttribute("stroke-dashoffset", String(-offset));
-            seg.setAttribute("transform", "rotate(-90 90 90)");
-            svg.appendChild(seg);
-            offset += dashLen;
-          }
-        });
+        aiPill.textContent = "⚙️ Local NLP Mode";
+        aiPill.className = "pill ai-fallback";
+        aiPill.title = "GEMINI_API_KEY is not configured; using local fallback.";
       }
 
-      categories.forEach((cat) => {
-        const val = Number(cat.spent) || 0;
-        const sharePct = totalSpent > 0 ? Math.round((val / totalSpent) * 100) : 0;
-        const item = document.createElement("div");
-        item.className = "legend-item";
-        item.innerHTML = `
-          <span class="legend-dot" style="background: ${DONUT_COLORS[cat.category] || "#16A34A"};"></span>
-          <div>
-            <div style="font-weight: 600;">${cat.category}</div>
-            <div class="muted">${fmtINR(val)} (${sharePct}%)</div>
-          </div>
-        `;
-        legend.appendChild(item);
-      });
+      const storagePill = document.getElementById("storagePill");
+      storagePill.textContent = st.is_persistent ? `💾 ${st.label}` : `⚡ ${st.label} (Temporary)`;
+      storagePill.className = "pill " + (st.is_persistent ? "storage-local" : "storage-demo");
+
+      document.getElementById("kpiBudget").textContent = formatINR(b.monthly_budget);
+      document.getElementById("kpiSpent").textContent = formatINR(b.total_spent);
+      document.getElementById("kpiRemaining").textContent = formatINR(b.remaining_balance);
+      document.getElementById("txCountBadge").textContent = `${b.transaction_count} tx`;
+
+      const utilPct = Math.min(100, Math.max(0, Number(b.utilization_pct || 0)));
+      const utilBadge = document.getElementById("utilizationBadge");
+      utilBadge.textContent = `${b.utilization_pct}%`;
+      const fill = document.getElementById("budgetProgressFill");
+      fill.style.width = `${utilPct}%`;
+
+      const balBadge = document.getElementById("balanceStatusBadge");
+      if (b.status === "overspent") {
+        utilBadge.className = "badge-status badge-danger";
+        balBadge.className = "badge-status badge-danger";
+        balBadge.textContent = "Overspent";
+        fill.className = "progress-fill danger";
+      } else if (b.status === "warning") {
+        utilBadge.className = "badge-status badge-warning";
+        balBadge.className = "badge-status badge-warning";
+        balBadge.textContent = "Caution";
+        fill.className = "progress-fill warning";
+      } else {
+        utilBadge.className = "badge-status badge-healthy";
+        balBadge.className = "badge-status badge-healthy";
+        balBadge.textContent = "Healthy";
+        fill.className = "progress-fill";
+      }
+
+      document.getElementById("kpiTopCategorySub").textContent = dashboard.top_category
+        ? `Top: ${dashboard.top_category.category} (${formatINR(dashboard.top_category.amount)})`
+        : "No expenses logged yet";
+      document.getElementById("kpiRemainingSub").textContent =
+        b.remaining_balance >= 0 ? "Available for this month" : "Exceeded monthly budget";
+
+      document.getElementById("kpiSafeSpend").textContent = formatINR(s.daily_allowance);
+      document.getElementById("daysLeftBadge").textContent = `${s.remaining_days}d left`;
+      document.getElementById("kpiSafeSub").textContent =
+        `Recommended <= ${formatINR(s.recommended_daily_spend)}/day (protects savings)`;
+
+      const alertsEl = document.getElementById("alertsContainer");
+      alertsEl.innerHTML = (dashboard.alerts || [])
+        .map(
+          (a) => `
+          <div class="alert-banner ${escapeHtml(a.level)}">
+            <strong>${escapeHtml(a.title)}:</strong>
+            <span>${escapeHtml(a.message)}</span>
+          </div>`
+        )
+        .join("");
+
+      document.getElementById("savingsGoalName").textContent = g.name;
+      document.getElementById("savingsGoalNumbers").textContent =
+        `${formatINR(g.available_towards_goal)} / ${formatINR(g.target_amount)}`;
+      const savFill = document.getElementById("savingsProgressFill");
+      savFill.style.width = `${Math.min(100, Math.max(0, g.progress_pct))}%`;
+      const savBadge = document.getElementById("savingsStatusBadge");
+      if (g.status === "on_track") {
+        savBadge.className = "badge-status badge-healthy";
+        savBadge.textContent = "On Track";
+        savFill.className = "progress-fill";
+        document.getElementById("savingsGoalSub").textContent =
+          `Remaining budget covers goal with ${formatINR(g.surplus_over_goal)} extra buffer.`;
+      } else if (g.status === "at_risk") {
+        savBadge.className = "badge-status badge-warning";
+        savBadge.textContent = "Tight";
+        savFill.className = "progress-fill warning";
+        document.getElementById("savingsGoalSub").textContent =
+          `Current remaining balance covers ${g.progress_pct}% of target.`;
+      } else {
+        savBadge.className = "badge-status badge-danger";
+        savBadge.textContent = "At Risk";
+        savFill.className = "progress-fill danger";
+        document.getElementById("savingsGoalSub").textContent =
+          "Budget exhausted — pause discretionary spending.";
+      }
+
+      renderCategories(dashboard.categories || []);
+      renderTransactions(dashboard.recent_transactions || [], dashboard.last_expense);
     }
 
-    function updateWhatIfSavings() {
-      const daily = Number(dailySavingSlider.value);
-      dailySavingVal.textContent = `₹${daily}/day`;
-      if (currentRemainingToSave <= 0) {
-        whatifResult.textContent = "Your savings goal is already complete.";
+    function renderCategories(categories) {
+      document.getElementById("activeCatsPill").textContent = `${categories.length} categories`;
+      const listEl = document.getElementById("categoryList");
+      const canvas = document.getElementById("categoryChart");
+      const emptyEl = document.getElementById("chartEmpty");
+
+      if (!categories.length) {
+        listEl.innerHTML = `<div class="empty-state">No category spending recorded this month.</div>`;
+        canvas.style.display = "none";
+        emptyEl.style.display = "block";
+        if (categoryChartInstance) {
+          categoryChartInstance.destroy();
+          categoryChartInstance = null;
+        }
         return;
       }
-      const days = Math.ceil(currentRemainingToSave / daily);
-      whatifResult.textContent = `At ₹${daily}/day, remaining ${fmtINR(currentRemainingToSave)} completes in ${days} day${days === 1 ? "" : "s"}.`;
-    }
 
-    function renderDashboard(dash) {
-      document.getElementById("user-name-pill").textContent = dash.user_name;
-      document.getElementById("kpi-budget").textContent = fmtINR(dash.monthly_budget);
-      document.getElementById("kpi-spent").textContent = fmtINR(dash.total_spent);
-      document.getElementById("kpi-remaining").textContent = fmtINR(dash.remaining_budget);
-      document.getElementById("kpi-safe").textContent = fmtINR(dash.safe_to_spend_today);
-      document.getElementById("kpi-days").textContent = `${dash.days_remaining} day(s) left`;
+      canvas.style.display = "block";
+      emptyEl.style.display = "none";
+      const palette = ["#0f766e", "#0284c7", "#d97706", "#7c3aed", "#db2777", "#059669", "#ea580c", "#64748b"];
 
-      // Budget Streak
-      const streakCard = document.getElementById("streak-card");
-      const streakBadge = document.getElementById("streak-badge");
-      const streakMsg = document.getElementById("streak-msg");
-      if (Number(dash.total_spent) < Number(dash.monthly_budget)) {
-        streakCard.classList.remove("over");
-        streakBadge.textContent = "On Track";
-        streakMsg.textContent = `${fmtINR(dash.remaining_budget)} under monthly budget`;
-      } else {
-        streakCard.classList.add("over");
-        streakBadge.textContent = "Over Budget";
-        streakMsg.textContent = "Monthly budget limit reached";
-      }
-
-      // Category Budgets (green normal, amber 70-79%, red 80%+ with Near Limit badge)
-      const catList = document.getElementById("category-list");
-      catList.innerHTML = "";
-      dash.categories.forEach((cat) => {
-        const isDanger = cat.percentage >= 80;
-        const isAmber = cat.percentage >= 70 && cat.percentage < 80;
-        const barWidth = Math.min(100, cat.percentage);
-
-        const row = document.createElement("div");
-        const badgeHtml = cat.percentage >= 100
-          ? `<span class="near-badge">Over Limit</span>`
-          : isDanger
-          ? `<span class="near-badge">Near Limit</span>`
-          : "";
-        const fillCls = isDanger ? "danger" : isAmber ? "amber" : "";
-
-        row.innerHTML = `
-          <div class="cat-top">
-            <div class="cat-name">
-              <span>${cat.category}</span>
-              ${badgeHtml}
+      listEl.innerHTML = categories
+        .map(
+          (c, i) => `
+          <div class="cat-row">
+            <div class="cat-row-head">
+              <span>${escapeHtml(c.category)} (${c.count})</span>
+              <span>${formatINR(c.amount)} (${c.pct_of_spent}%)</span>
             </div>
-            <div class="cat-nums">${fmtINR(cat.spent)} / ${fmtINR(cat.budget)} (${cat.percentage}%)</div>
-          </div>
-          <div class="bar-track">
-            <div class="bar-fill ${fillCls}" style="width: ${barWidth}%;"></div>
-          </div>
-        `;
-        catList.appendChild(row);
-      });
-
-      // Savings Goal
-      const sav = dash.savings;
-      currentRemainingToSave = Number(sav.remaining_to_save);
-      document.getElementById("savings-saved").textContent = `Saved ${fmtINR(sav.already_saved)} of ${fmtINR(sav.savings_goal)}`;
-      document.getElementById("savings-remaining").textContent = `Remaining ${fmtINR(sav.remaining_to_save)}`;
-      document.getElementById("savings-pct").textContent = `${sav.percentage}%`;
-      document.getElementById("savings-bar").style.width = `${Math.min(100, sav.percentage)}%`;
-      updateWhatIfSavings();
-
-      // Donut Chart
-      renderDonutChart(dash.categories, dash.total_spent);
-
-      // Recent Expenses
-      const expList = document.getElementById("recent-expenses");
-      document.getElementById("expense-count").textContent = `${dash.recent_expenses.length} items`;
-      expList.innerHTML = "";
-      if (dash.recent_expenses.length === 0) {
-        expList.innerHTML = `<div class="muted">No expenses logged yet.</div>`;
-      } else {
-        dash.recent_expenses.forEach((exp) => {
-          const row = document.createElement("div");
-          row.className = "expense-row";
-          row.innerHTML = `
-            <div>
-              <div class="expense-note">${exp.note}</div>
-              <div class="muted">${exp.timestamp}</div>
+            <div class="progress-track" style="height:6px;">
+              <div class="progress-fill" style="width:${c.pct_of_spent}%;background:${palette[i % palette.length]};"></div>
             </div>
-            <div class="expense-right">
-              <span class="cat-tag">${exp.category}</span>
-              <span class="expense-amt">${fmtINR(exp.amount)}</span>
-            </div>
-          `;
-          expList.appendChild(row);
+          </div>`
+        )
+        .join("");
+
+      if (window.Chart) {
+        if (categoryChartInstance) categoryChartInstance.destroy();
+        categoryChartInstance = new Chart(canvas.getContext("2d"), {
+          type: "doughnut",
+          data: {
+            labels: categories.map((c) => c.category),
+            datasets: [
+              {
+                data: categories.map((c) => c.amount),
+                backgroundColor: categories.map((_, i) => palette[i % palette.length]),
+                borderWidth: 2,
+                borderColor: "#ffffff",
+              },
+            ],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "62%",
+            plugins: { legend: { display: false } },
+          },
         });
       }
     }
 
-    async function sendChatMessage(message) {
-      const trimmed = message.trim();
-      if (!trimmed) return;
+    function renderTransactions(txs, lastExpense) {
+      const hasTx = Boolean(lastExpense);
+      document.getElementById("undoHeaderBtn").disabled = !hasTx || isBusy;
+      document.getElementById("undoCardBtn").disabled = !hasTx || isBusy;
 
-      appendMessage(trimmed, "user");
-      chatInput.value = "";
+      const listEl = document.getElementById("txList");
+      if (!txs.length) {
+        listEl.innerHTML = `<div class="empty-state">No transactions yet. Try typing "lunch ki 150" in chat!</div>`;
+        return;
+      }
+
+      listEl.innerHTML = txs
+        .map(
+          (tx) => `
+          <div class="tx-item">
+            <div class="tx-left">
+              <div class="tx-note">${escapeHtml(tx.note)}</div>
+              <div class="tx-sub">#${tx.id} • ${escapeHtml(tx.category)} • ${escapeHtml(tx.display_time)}</div>
+            </div>
+            <div class="tx-amount">-${formatINR(tx.amount)}</div>
+          </div>`
+        )
+        .join("");
+    }
+
+    function buildSimulationCardHtml(sim) {
+      if (!sim) return "";
+      const badgeClass =
+        sim.verdict === "affordable"
+          ? "badge-healthy"
+          : sim.verdict === "caution"
+          ? "badge-warning"
+          : "badge-danger";
+
+      return `
+        <div class="sim-card">
+          <div class="sim-head">
+            <span>🔮 What-If Simulation (${escapeHtml(sim.category)} • ${formatINR(sim.amount)})</span>
+            <span class="badge-status ${badgeClass}">${escapeHtml(sim.verdict_label)}</span>
+          </div>
+          <div class="sim-grid">
+            <div class="sim-box">
+              <strong>Remaining Balance</strong>
+              <span>${formatINR(sim.current_remaining)} → <b style="color:${sim.simulated_remaining < 0 ? "#dc2626" : "#0f172a"};">${formatINR(sim.simulated_remaining)}</b></span>
+            </div>
+            <div class="sim-box">
+              <strong>Daily Safe Allowance</strong>
+              <span>${formatINR(sim.current_daily_allowance)} → <b>${formatINR(sim.simulated_daily_allowance)}/day</b></span>
+            </div>
+            <div class="sim-box">
+              <strong>${escapeHtml(sim.category)} Spend</strong>
+              <span>${formatINR(sim.current_category_spent)} → <b>${formatINR(sim.simulated_category_spent)}</b> (${sim.simulated_category_limit_pct}% limit)</span>
+            </div>
+            <div class="sim-box">
+              <strong>Savings Goal (${formatINR(sim.savings_goal_target)})</strong>
+              <span>${sim.current_goal_progress_pct}% → <b>${sim.simulated_goal_progress_pct}% covered</b></span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function appendChatMessage(sender, text, meta, simulation = null, proactiveAlerts = []) {
+      const feed = document.getElementById("chatFeed");
+      const row = document.createElement("div");
+      row.className = `msg-row ${sender}`;
+
+      let alertsHtml = "";
+      if (proactiveAlerts && proactiveAlerts.length) {
+        alertsHtml = proactiveAlerts
+          .map(
+            (a) =>
+              `<div class="chat-alert-pill">💡 <strong>${escapeHtml(a.title)}:</strong> ${escapeHtml(a.message)}</div>`
+          )
+          .join("");
+      }
+
+      row.innerHTML = `
+        <div class="msg-bubble">${escapeHtml(text)}</div>
+        ${buildSimulationCardHtml(simulation)}
+        ${alertsHtml}
+        <div class="msg-meta">${escapeHtml(meta)}</div>
+      `;
+      feed.appendChild(row);
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    async function renderTimelineProgressive(events, totalDurationMs, intentLabel) {
+      const token = ++timelineRenderToken;
+      const list = document.getElementById("timelineList");
+      const metaPill = document.getElementById("timelineMetaPill");
+
+      if (!events || !events.length) {
+        metaPill.textContent = "No events";
+        return;
+      }
+
+      metaPill.textContent = `${intentLabel || "Action"} • ${totalDurationMs ?? 0} ms`;
+      list.innerHTML = "";
+
+      for (const ev of events) {
+        if (token !== timelineRenderToken) return;
+        const icon = ev.status === "completed" ? "✓" : ev.status === "waiting_approval" ? "⏳" : "!";
+        const item = document.createElement("div");
+        item.className = "timeline-item";
+        item.innerHTML = `
+          <div class="tl-dot ${escapeHtml(ev.status)}">${icon}</div>
+          <div>
+            <div class="tl-top">
+              <span class="tl-title">${escapeHtml(ev.title)}</span>
+              <span class="tl-badges">
+                ${ev.tool_name ? `<span class="tool-tag">${escapeHtml(ev.tool_name)}</span>` : ""}
+                ${ev.duration_ms !== null && ev.duration_ms !== undefined ? `<span class="dur-tag">${ev.duration_ms} ms</span>` : ""}
+              </span>
+            </div>
+            <div class="tl-desc">${escapeHtml(ev.description)}</div>
+            ${ev.result_summary ? `<div class="tl-result">${escapeHtml(ev.result_summary)}</div>` : ""}
+          </div>
+        `;
+        list.appendChild(item);
+        list.scrollTop = list.scrollHeight;
+        await new Promise((r) => setTimeout(r, 90));
+      }
+    }
+
+    function renderApprovalCard(approval) {
+      const mount = document.getElementById("approvalMount");
+      if (!approval) {
+        mount.innerHTML = "";
+        return;
+      }
+
+      const overClass = approval.exceeds_budget ? "over-budget" : "";
+      const safeId = escapeHtml(approval.approval_id);
+      const isEdit = approval.action_type === "edit";
+
+      mount.innerHTML = `
+        <div class="approval-card ${overClass}" id="activeApprovalCard">
+          <div class="approval-head">
+            <strong style="font-size:14px;">${isEdit ? "Edit Expense Approval" : "Human Approval Required"}</strong>
+            <span class="approval-badge">${approval.exceeds_budget ? "Over Budget Warning" : "Amount > ₹300"}</span>
+          </div>
+
+          <div class="approval-grid">
+            <div class="approval-field">
+              <strong>${isEdit ? "New Amount" : "Amount"}</strong>
+              <span>${formatINR(approval.amount)}</span>
+            </div>
+            <div class="approval-field">
+              <strong>Category</strong>
+              <span>${escapeHtml(approval.category)}</span>
+            </div>
+            <div class="approval-field">
+              <strong>Description</strong>
+              <span>${escapeHtml(approval.note)}</span>
+            </div>
+            <div class="approval-field">
+              <strong>Date</strong>
+              <span>${escapeHtml(approval.date)}</span>
+            </div>
+            <div class="approval-field">
+              <strong>Current Remaining</strong>
+              <span>${formatINR(approval.current_remaining)}</span>
+            </div>
+            <div class="approval-field">
+              <strong>Remaining After Tx</strong>
+              <span style="font-weight:700;color:${approval.projected_remaining < 0 ? "#dc2626" : "#0f172a"};">
+                ${formatINR(approval.projected_remaining)}
+              </span>
+            </div>
+          </div>
+
+          ${
+            approval.exceeds_budget
+              ? `<div class="over-budget-warning">
+                   ⚠️ <strong>Budget Exceed Warning:</strong> Ee action approve chesthe remaining balance negative avuthundi.
+                   <label class="over-budget-check">
+                     <input type="checkbox" id="overBudgetCheckbox" onchange="toggleApproveBtn()" />
+                     Yes, I confirm this over-budget expense.
+                   </label>
+                 </div>`
+              : ""
+          }
+
+          <div class="approval-actions">
+            <button class="btn btn-secondary" type="button" onclick="submitApprovalDecision('${safeId}', 'cancel')">
+              CANCEL
+            </button>
+            <button
+              class="btn btn-primary"
+              id="approveActionBtn"
+              type="button"
+              ${approval.exceeds_budget ? "disabled" : ""}
+              onclick="submitApprovalDecision('${safeId}', 'approve')"
+            >
+              APPROVE
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function toggleApproveBtn() {
+      const cb = document.getElementById("overBudgetCheckbox");
+      const btn = document.getElementById("approveActionBtn");
+      if (cb && btn) btn.disabled = !cb.checked || isBusy;
+    }
+
+    function setBusy(busy) {
+      isBusy = busy;
+      document.getElementById("sendBtn").disabled = busy;
+      document.getElementById("chatInput").disabled = busy;
+      const hasTx = Boolean(currentDashboard && currentDashboard.last_expense);
+      document.getElementById("undoHeaderBtn").disabled = busy || !hasTx;
+      document.getElementById("undoCardBtn").disabled = busy || !hasTx;
+    }
+
+    function sendQuickPrompt(text) {
+      if (isBusy) return;
+      document.getElementById("chatInput").value = text;
+      sendMessageText(text);
+    }
+
+    function handleChatSubmit(event) {
+      event.preventDefault();
+      const input = document.getElementById("chatInput");
+      const text = input.value.trim();
+      if (!text || isBusy) return;
+      sendMessageText(text);
+    }
+
+    async function sendMessageText(text) {
+      const input = document.getElementById("chatInput");
+      input.value = "";
+      appendChatMessage("user", text, "You");
+      setBusy(true);
 
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: trimmed }),
+          body: JSON.stringify({
+            message: text,
+            client_request_id: generateRequestId(),
+          }),
         });
         const data = await res.json();
-
-        if (data.type === "approval_required" && data.pending_expense) {
-          appendMessage(data.reply, "bot");
-          appendApprovalCard(data.pending_expense);
-        } else {
-          appendMessage(data.reply, "bot");
+        if (!res.ok) {
+          appendChatMessage("agent", data.detail || "Something went wrong.", "ArthaSaathi • Error");
+          return;
         }
 
-        if (data.agent_result) {
-          agentResultEl.textContent = JSON.stringify(data.agent_result, null, 2);
-        }
-        if (data.dashboard) {
-          renderDashboard(data.dashboard);
-        }
+        const engineLabel = data.engine === "gemini_ai"
+          ? "Gemini AI"
+          : `Local Fallback${data.fallback_reason ? ` (${data.fallback_reason})` : ""}`;
+        const secLabel = data.secondary_intents && data.secondary_intents.length
+          ? ` + ${data.secondary_intents.join(", ")}`
+          : "";
+        appendChatMessage(
+          "agent",
+          data.reply,
+          `ArthaSaathi • ${engineLabel} • ${data.intent}${secLabel} (${data.total_duration_ms} ms)`,
+          data.simulation || null,
+          data.proactive_alerts || []
+        );
+        renderApprovalCard(data.approval_request || null);
+        updateDashboardState(data.dashboard);
+        renderTimelineProgressive(data.execution_events, data.total_duration_ms, data.intent);
       } catch (err) {
-        appendMessage("Unable to reach ArthaSaathi server. Please check if uvicorn is running.", "bot");
+        appendChatMessage(
+          "agent",
+          "Network issue vachindi. Server running lo undo ledo check chesi malli try cheyandi.",
+          "ArthaSaathi • Offline"
+        );
+      } finally {
+        setBusy(false);
+        input.focus();
       }
     }
 
-    // Voice Input (EN=en-IN / TE=te-IN)
-    voiceLangBtn.addEventListener("click", () => {
-      if (voiceLang === "en-IN") {
-        voiceLang = "te-IN";
-        voiceLangBtn.textContent = "TE";
-        micBtn.title = "Voice input (te-IN)";
-      } else {
-        voiceLang = "en-IN";
-        voiceLangBtn.textContent = "EN";
-        micBtn.title = "Voice input (en-IN)";
-      }
-    });
-
-    function clearListeningStatus() {
-      if (listeningStatusEl && listeningStatusEl.parentNode) {
-        listeningStatusEl.parentNode.removeChild(listeningStatusEl);
-      }
-      listeningStatusEl = null;
-    }
-
-    function setListeningStatus(text) {
-      if (!listeningStatusEl) {
-        listeningStatusEl = document.createElement("div");
-        listeningStatusEl.className = "msg-status";
-        chatMessages.appendChild(listeningStatusEl);
-      }
-      listeningStatusEl.innerHTML = `<span class="rec-dot"></span><span></span>`;
-      listeningStatusEl.querySelector("span:last-child").textContent = text;
-      chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-
-    function startSpeechRecognition(SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      activeRecognition = recognition;
-      recognition.lang = voiceLang;
-      recognition.interimResults = true;
-      recognition.continuous = false;
-      recognition.maxAlternatives = 3;
-
-      isListening = true;
-      retryPending = false;
-      micBtn.classList.add("listening");
-      micBtn.title = `Listening (${voiceLang})... click to stop`;
-      setListeningStatus(`Listening (${voiceLang})... speak now`);
-
-      let finalSent = false;
-
-      recognition.onresult = (event) => {
-        let interimTranscript = "";
-        let finalTranscript = "";
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const piece = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalTranscript += piece;
-          } else {
-            interimTranscript += piece;
-          }
-        }
-
-        const liveText = (finalTranscript || interimTranscript).trim();
-        if (liveText) {
-          chatInput.value = liveText;
-        }
-
-        if (finalTranscript.trim() && !finalSent) {
-          finalSent = true;
-          const textToSend = finalTranscript.trim();
-          clearListeningStatus();
-          shouldStopManually = true;
-          try {
-            recognition.stop();
-          } catch (e) {}
-          sendChatMessage(textToSend);
-        }
-      };
-
-      recognition.onerror = (event) => {
-        const errCode = event.error || "unknown";
-
-        if (errCode === "no-speech" && !noSpeechRetried && !shouldStopManually) {
-          noSpeechRetried = true;
-          retryPending = true;
-          setListeningStatus("No speech detected - listening again (retry)... speak now");
-          return;
-        }
-
-        clearListeningStatus();
-
-        if (errCode === "not-allowed" || errCode === "service-not-allowed") {
-          appendMessage(
-            `Mic error (${errCode}): Mic permission blocked. Click lock icon in address bar > Site settings > Microphone > Allow, then refresh.`,
-            "bot"
-          );
-        } else if (!shouldStopManually || errCode !== "aborted") {
-          appendMessage(
-            `Mic error (${errCode}): Could not complete voice input. Please check your microphone or try again.`,
-            "bot"
-          );
-        }
-      };
-
-      recognition.onend = () => {
-        if (retryPending && !shouldStopManually) {
-          startSpeechRecognition(SpeechRecognition);
-          return;
-        }
-        isListening = false;
-        activeRecognition = null;
-        micBtn.classList.remove("listening");
-        micBtn.title = `Voice input (${voiceLang})`;
-        clearListeningStatus();
-      };
+    async function submitApprovalDecision(approvalId, decision) {
+      if (isBusy) return;
+      const cb = document.getElementById("overBudgetCheckbox");
+      const confirmOverBudget = cb ? cb.checked : false;
+      setBusy(true);
 
       try {
-        recognition.start();
-      } catch (err) {
-        isListening = false;
-        activeRecognition = null;
-        micBtn.classList.remove("listening");
-        clearListeningStatus();
-        appendMessage(`Mic error (${err.name || "start-failed"}): ${err.message || "Unable to start speech recognition."}`, "bot");
-      }
-    }
-
-    micBtn.addEventListener("click", async () => {
-      if (isListening && activeRecognition) {
-        shouldStopManually = true;
-        retryPending = false;
-        try {
-          activeRecognition.stop();
-        } catch (e) {}
-        return;
-      }
-
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        appendMessage(
-          "Voice input is not supported in this browser. Please type your expense or use Chrome/Edge.",
-          "bot"
-        );
-        return;
-      }
-
-      shouldStopManually = false;
-      noSpeechRetried = false;
-      retryPending = false;
-
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          stream.getTracks().forEach((track) => track.stop());
-        } catch (permErr) {
-          const errName = permErr && permErr.name ? permErr.name : "not-allowed";
-          if (errName === "NotAllowedError" || errName === "PermissionDeniedError" || errName === "not-allowed") {
-            appendMessage(
-              `Mic error (not-allowed): Mic permission blocked. Click lock icon in address bar > Site settings > Microphone > Allow, then refresh.`,
-              "bot"
-            );
-          } else {
-            appendMessage(
-              `Mic error (${errName}): ${permErr.message || "Unable to access microphone."}`,
-              "bot"
-            );
+        const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            decision,
+            confirm_over_budget: confirmOverBudget,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appendChatMessage("agent", data.detail || "Approval failed.", "ArthaSaathi • Validation");
+          if (res.status === 404 || res.status === 409 || res.status === 410) {
+            renderApprovalCard(null);
           }
           return;
         }
-      }
 
-      startSpeechRecognition(SpeechRecognition);
-    });
-
-    // Voice Reply Toggle (Default OFF)
-    voiceReplyToggle.addEventListener("click", () => {
-      voiceReplyEnabled = !voiceReplyEnabled;
-      if (voiceReplyEnabled) {
-        voiceReplyToggle.textContent = "Voice Reply: On";
-        voiceReplyToggle.classList.add("active");
-      } else {
-        voiceReplyToggle.textContent = "Voice Reply: Off";
-        voiceReplyToggle.classList.remove("active");
-        if ("speechSynthesis" in window) {
-          window.speechSynthesis.cancel();
-        }
-      }
-    });
-
-    // Bill Photo Scan
-    function detectCategoryFromBill(text) {
-      const lower = text.toLowerCase();
-      const map = {
-        Food: ["lunch", "food", "hotel", "restaurant", "cafe", "bakery", "tiffin", "mess", "biryani", "chai", "tea", "coffee", "canteen", "swiggy", "zomato", "dmart", "grocery"],
-        Travel: ["bus", "auto", "petrol", "diesel", "fuel", "metro", "train", "uber", "ola", "rapido", "ticket", "toll", "hpcl", "bpcl", "indian oil"],
-        Shopping: ["shirt", "shopping", "mart", "store", "clothes", "shoes", "mall", "amazon", "flipkart", "myntra", "trends", "reliance"],
-      };
-      for (const [cat, words] of Object.entries(map)) {
-        if (words.some((w) => lower.includes(w))) {
-          return cat;
-        }
-      }
-      return "Others";
-    }
-
-    function extractBillAmount(text) {
-      const lines = text.split(/\r?\n/);
-      const totalLineNums = [];
-      for (const line of lines) {
-        if (/(grand\s*total|total|amount|payable|net)/i.test(line)) {
-          const matches = line.match(/\d+(?:\.\d{1,2})?/g);
-          if (matches) {
-            matches.forEach((m) => totalLineNums.push(parseFloat(m)));
-          }
-        }
-      }
-      const validTotalNums = totalLineNums.filter((n) => n >= 10 && n < 100000);
-      if (validTotalNums.length > 0) {
-        return Math.max(...validTotalNums);
-      }
-
-      const allMatches = text.match(/\b\d+(?:\.\d{1,2})?\b/g) || [];
-      const validAll = allMatches
-        .map((m) => parseFloat(m))
-        .filter((n) => n >= 10 && n < 100000);
-      if (validAll.length > 0) {
-        return Math.max(...validAll);
-      }
-      return null;
-    }
-
-    function appendOcrDebug(ocrText) {
-      const details = document.createElement("details");
-      details.className = "ocr-debug";
-      const summary = document.createElement("summary");
-      summary.textContent = "OCR Detected Text (Debug)";
-      const pre = document.createElement("pre");
-      pre.textContent = ocrText.trim() || "(No text detected)";
-      details.appendChild(summary);
-      details.appendChild(pre);
-      chatMessages.appendChild(details);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-
-    billUpload.addEventListener("change", async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      billUpload.value = "";
-
-      appendMessage(`Uploaded bill photo: ${file.name}. Scanning...`, "user");
-
-      if (typeof Tesseract === "undefined") {
-        appendMessage(
-          "Bill OCR engine could not load. Please type the amount manually, e.g. 'Spent 120 on lunch'.",
-          "bot"
-        );
-        return;
-      }
-
-      try {
-        const result = await Tesseract.recognize(file, "eng");
-        const ocrText = (result && result.data && result.data.text) ? result.data.text : "";
-        appendOcrDebug(ocrText);
-
-        const amount = extractBillAmount(ocrText);
-
-        if (!amount || amount < 10) {
-          appendMessage(
-            "No valid amount (>= ₹10) was found in the bill photo. Please type the amount manually (e.g. 'Spent 120 on lunch').",
-            "bot"
-          );
-          return;
-        }
-
-        const category = detectCategoryFromBill(ocrText);
-        const pending = {
-          amount: Math.round(amount * 100) / 100,
-          category,
-          note: `Scanned bill (${category})`,
-        };
-
-        appendMessage(
-          `Bill scan found ${fmtINR(pending.amount)} under ${pending.category}. Edit if needed and confirm.`,
-          "bot"
-        );
-        appendApprovalCard(pending);
-        agentResultEl.textContent = JSON.stringify(
-          {
-            source: "bill_ocr",
-            expense: pending.amount,
-            category: pending.category,
-            status: "awaiting_confirmation",
-          },
+        renderApprovalCard(null);
+        appendChatMessage(
+          "agent",
+          data.reply,
+          `ArthaSaathi • ${decision.toUpperCase()} (${data.total_duration_ms} ms)`,
           null,
-          2
+          data.proactive_alerts || []
         );
+        updateDashboardState(data.dashboard);
+        renderTimelineProgressive(data.execution_events, data.total_duration_ms, decision.toUpperCase());
       } catch (err) {
-        appendMessage(
-          "Bill scan failed. Please type the expense amount manually (e.g. 'Spent 120 on lunch').",
-          "bot"
-        );
+        appendChatMessage("agent", "Approval submit chesetappudu network error vachindi.", "ArthaSaathi • Error");
+      } finally {
+        setBusy(false);
       }
-    });
+    }
 
-    dailySavingSlider.addEventListener("input", updateWhatIfSavings);
+    async function undoLastExpense() {
+      if (isBusy) return;
+      setBusy(true);
+      try {
+        const res = await fetch("/api/expenses/undo", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          appendChatMessage("agent", data.detail || "Undo cheyalekapoyanu.", "ArthaSaathi • Undo");
+          return;
+        }
+        appendChatMessage(
+          "agent",
+          data.reply,
+          `ArthaSaathi • UNDO (${data.total_duration_ms} ms)`
+        );
+        updateDashboardState(data.dashboard);
+        renderTimelineProgressive(data.execution_events, data.total_duration_ms, "UNDO");
+      } catch (err) {
+        appendChatMessage("agent", "Undo action failed due to network error.", "ArthaSaathi • Error");
+      } finally {
+        setBusy(false);
+      }
+    }
 
-    chatForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      sendChatMessage(chatInput.value);
-    });
-
-    document.querySelectorAll(".chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        sendChatMessage(chip.dataset.prompt);
-      });
-    });
-
-    resetBtn.addEventListener("click", async () => {
-      const res = await fetch("/api/reset", { method: "POST" });
-      const data = await res.json();
-      renderDashboard(data.dashboard);
-      appendMessage("Demo data reset to initial values.", "bot");
-      agentResultEl.textContent = JSON.stringify(
-        { status: "reset", suggestion: "Try: 'Spent 120 on lunch'" },
-        null,
-        2
-      );
-    });
-
-    // Initial load
-    fetch("/api/dashboard")
-      .then((r) => r.json())
-      .then(renderDashboard)
-      .catch(() => {});
+    updateDashboardState(INITIAL_DASHBOARD);
   </script>
 </body>
 </html>

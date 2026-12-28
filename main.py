@@ -1,780 +1,1765 @@
 from __future__ import annotations
 
 import calendar
-import csv
-import io
+import json
+import os
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import sqlite3
+import threading
+import time
+import uuid
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, Response
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
-app = FastAPI(title="ArthaSaathi AI Agent: Personal Budget & Expense Coach")
-templates = Jinja2Templates(directory="templates")
 
-# ---------------------------------------------------------------------------
-# In-memory state (No database, no real bank connection)
-# ---------------------------------------------------------------------------
+# ==============================================================================
+# Configuration & Constants
+# ==============================================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+TEMPLATES_DIR = BASE_DIR / "templates"
+DEFAULT_MONTHLY_BUDGET = 5000.0
+DEFAULT_SAVINGS_GOAL_NAME = "Monthly Student Savings"
+DEFAULT_SAVINGS_GOAL_TARGET = 1500.0
+APPROVAL_THRESHOLD_RS = 300.0
+APPROVAL_TTL_SECONDS = 600
+DUPLICATE_WINDOW_SECONDS = 3.0
+GEMINI_TIMEOUT_SECONDS = 8.0
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+CATEGORIES = [
+    "Food",
+    "Travel",
+    "Entertainment",
+    "Education",
+    "Shopping",
+    "Bills & Recharge",
+    "Health",
+    "Other",
+]
+
+ALLOWED_INTENTS = {
+    "ADD_EXPENSE", "BUDGET_STATUS", "CATEGORY_SUMMARY", "SAVINGS_STATUS",
+    "SAFE_TO_SPEND", "SIMULATE_EXPENSE", "DELETE_EXPENSE", "EDIT_EXPENSE",
+    "SPENDING_INSIGHTS", "GENERAL_QUESTION", "UNKNOWN", "INVALID_AMOUNT",
+}
+
+ALLOWED_TOOLS = {
+    "budget_status", "safe_to_spend_today", "category_summary",
+    "savings_goal_status", "simulate_expense", "add_expense",
+    "delete_last_expense", "edit_last_expense", "spending_insights",
+}
 
 CATEGORY_KEYWORDS: Dict[str, List[str]] = {
     "Food": [
-        "lunch",
-        "food",
-        "hotel",
-        "breakfast",
-        "dinner",
-        "tiffin",
-        "snack",
-        "snacks",
-        "chai",
-        "tea",
-        "coffee",
-        "canteen",
-        "mess",
-        "biryani",
-        "meal",
-        "groceries",
-        "restaurant",
-        "eat",
-        "idli",
-        "dosa",
+        "lunch", "breakfast", "dinner", "tiffin", "brunch", "snack", "snacks",
+        "chai", "tea", "coffee", "canteen", "mess", "food", "eat", "ate",
+        "biryani", "dosa", "idli", "vada", "puri", "roti", "rice", "curry",
+        "pizza", "burger", "sandwich", "maggi", "noodles", "samosa", "puff",
+        "juice", "milk", "water", "ice cream", "cake", "bakery", "swiggy",
+        "zomato", "hotel", "restaurant", "bhojanam", "tinnanu", "thinnanu",
+        "tinadam", "thindi", "panipuri", "shawarma", "chicken", "egg",
     ],
     "Travel": [
-        "bus",
-        "auto",
-        "petrol",
-        "diesel",
-        "fuel",
-        "train",
-        "metro",
-        "cab",
-        "uber",
-        "ola",
-        "rapido",
-        "ticket",
-        "travel",
-        "rickshaw",
-        "fare",
+        "auto", "bus", "metro", "train", "cab", "uber", "ola", "rapido",
+        "petrol", "diesel", "fuel", "ticket", "travel", "trip", "ride",
+        "bike", "scooty", "rickshaw", "rikshaw", "toll", "parking", "flight",
+        "pass", "commute", "journey", "vellanu", "vella",
+    ],
+    "Entertainment": [
+        "movie", "cinema", "theatre", "theater", "film", "netflix", "prime",
+        "hotstar", "spotify", "game", "gaming", "outing", "friends", "party",
+        "concert", "mall", "bowling", "popcorn", "show", "fun", "billiards",
+        "pool", "ps5", "hangout", "treat", "bayatiki",
+    ],
+    "Education": [
+        "book", "books", "notebook", "pen", "pencil", "xerox", "print",
+        "printout", "photocopy", "exam", "fee", "fees", "course", "udemy",
+        "coursera", "stationery", "lab", "record", "assignment", "tuition",
+        "college", "project", "semester", "textbook", "guide", "notes",
     ],
     "Shopping": [
-        "shirt",
-        "shopping",
-        "clothes",
-        "shoes",
-        "jeans",
-        "dress",
-        "bag",
-        "mall",
-        "amazon",
-        "flipkart",
-        "myntra",
-        "tshirt",
-        "t-shirt",
-        "pant",
-        "watch",
+        "cloth", "clothes", "shirt", "tshirt", "jeans", "pant", "shoes",
+        "slippers", "chappal", "amazon", "flipkart", "myntra", "meesho",
+        "shopping", "shop", "watch", "smartwatch", "bag", "backpack",
+        "headphone", "headphones", "earphone", "earphones", "earbuds",
+        "airpods", "charger", "cable", "mobile", "phone", "smartphone",
+        "iphone", "android", "laptop", "tablet", "ipad", "tv", "speaker",
+        "gadget", "electronics", "cover", "accessories", "perfume",
+        "grooming", "haircut",
+    ],
+    "Bills & Recharge": [
+        "recharge", "wifi", "internet", "broadband", "electricity", "current",
+        "bill", "bills", "rent", "hostel", "room", "gas", "jio", "airtel",
+        "vi", "bsnl", "data", "pack", "subscription", "emi", "laundry",
+    ],
+    "Health": [
+        "medicine", "medicines", "tablet", "tablets", "doctor", "hospital",
+        "pharmacy", "medical", "clinic", "health", "checkup", "syrup",
+        "ointment", "bandage", "first aid", "dental", "eye", "gym",
     ],
 }
 
-RESTRICTED_FINANCE_KEYWORDS = [
-    "stock",
-    "stocks",
-    "share market",
-    "nifty",
-    "sensex",
-    "mutual fund",
-    "mutual funds",
-    "sip",
-    "crypto",
-    "bitcoin",
-    "loan",
-    "loans",
-    "emi",
-    "invest",
-    "investment",
-    "investments",
-    "trading",
-    "equity",
-    "bond",
-    "bonds",
-]
+CATEGORY_SOFT_LIMITS: Dict[str, float] = {
+    "Food": 2000.0,
+    "Travel": 800.0,
+    "Entertainment": 800.0,
+    "Education": 700.0,
+    "Shopping": 700.0,
+    "Bills & Recharge": 800.0,
+    "Health": 500.0,
+    "Other": 500.0,
+}
+
+DISCRETIONARY_CATEGORIES = {"Entertainment", "Shopping"}
 
 
-def _create_initial_state() -> Dict[str, Any]:
-    """Create fresh in-memory sample data for Student."""
-    return {
-        "user_name": "Student",
-        "monthly_budget": 5000.0,
-        "category_budgets": {
-            "Food": 2000.0,
-            "Travel": 1000.0,
-            "Shopping": 1000.0,
-            "Others": 1000.0,
-        },
-        "savings_goal": 500.0,
-        "already_saved": 200.0,
-        "next_expense_id": 8,
-        # Preloaded expenses: Food = 420 + 580 + 640 = 1640 used
-        "expenses": [
-            {
-                "id": 1,
-                "amount": 420.0,
-                "category": "Food",
-                "note": "Mess & Tiffin",
-                "timestamp": "2026-12-03 09:15",
-            },
-            {
-                "id": 2,
-                "amount": 180.0,
-                "category": "Travel",
-                "note": "Bus pass recharge",
-                "timestamp": "2026-12-05 10:30",
-            },
-            {
-                "id": 3,
-                "amount": 580.0,
-                "category": "Food",
-                "note": "Groceries & snacks",
-                "timestamp": "2026-12-10 18:45",
-            },
-            {
-                "id": 4,
-                "amount": 350.0,
-                "category": "Shopping",
-                "note": "Notebooks & stationery",
-                "timestamp": "2026-12-14 14:20",
-            },
-            {
-                "id": 5,
-                "amount": 70.0,
-                "category": "Travel",
-                "note": "Auto to college",
-                "timestamp": "2026-12-18 08:50",
-            },
-            {
-                "id": 6,
-                "amount": 150.0,
-                "category": "Others",
-                "note": "Mobile recharge",
-                "timestamp": "2026-12-21 11:10",
-            },
-            {
-                "id": 7,
-                "amount": 640.0,
-                "category": "Food",
-                "note": "Canteen & dinner",
-                "timestamp": "2026-12-26 20:05",
-            },
-        ],
-    }
+def now_ist() -> datetime:
+    return datetime.now(IST)
 
 
-STATE: Dict[str, Any] = _create_initial_state()
+def current_month_key() -> str:
+    return now_ist().strftime("%Y-%m")
 
 
-def _format_num(value: float) -> Any:
-    """Return int if whole number, else rounded to 2 decimals."""
-    rounded = round(value, 2)
-    if rounded == int(rounded):
-        return int(rounded)
-    return rounded
+def format_currency(amount: float) -> str:
+    rounded = round(float(amount), 2)
+    if rounded < 0:
+        abs_val = abs(rounded)
+        return f"-₹{int(abs_val):,}" if abs_val.is_integer() else f"-₹{abs_val:,.2f}"
+    return f"₹{int(rounded):,}" if rounded.is_integer() else f"₹{rounded:,.2f}"
 
 
-# ---------------------------------------------------------------------------
-# Deterministic Agent Tools (All calculations in Python code only)
-# ---------------------------------------------------------------------------
+# ==============================================================================
+# Storage Abstraction (SQLite Local + Safe In-Memory Fallback for Vercel)
+# ==============================================================================
+
+class StorageBackend(ABC):
+    storage_mode: str
+    storage_label: str
+    is_persistent: bool
+
+    @abstractmethod
+    def get_settings(self) -> Dict[str, Any]: ...
+    @abstractmethod
+    def add_expense(self, amount: float, category: str, note: str, merchant: Optional[str] = None, month_key: Optional[str] = None, client_request_id: Optional[str] = None) -> Dict[str, Any]: ...
+    @abstractmethod
+    def list_expenses(self, month_key: str, limit: int = 50) -> List[Dict[str, Any]]: ...
+    @abstractmethod
+    def get_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def delete_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def edit_last_expense(self, month_key: str, new_amount: float, target_expense_id: Optional[int] = None) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def create_approval(self, amount: float, category: str, note: str, exceeds_budget: bool, current_remaining: float, projected_remaining: float, reason: str, action_type: str = "add", target_expense_id: Optional[int] = None) -> Dict[str, Any]: ...
+    @abstractmethod
+    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def update_approval_status(self, approval_id: str, status: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def find_recent_duplicate(self, amount: float, category: str, note: str, window_seconds: float) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def get_cached_request(self, client_request_id: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def save_cached_request(self, client_request_id: str, response_payload: Dict[str, Any]) -> None: ...
+    @abstractmethod
+    def mark_alerts_seen(self, alert_keys: List[str]) -> List[str]: ...
+    @abstractmethod
+    def log_audit(self, action: str, expense_id: Optional[int], details: str) -> None: ...
 
 
-def budget_status(category: Optional[str] = None) -> Dict[str, Any]:
-    """Calculate budget usage, percentage, remaining, and alert for a category or overall."""
-    if category and category in STATE["category_budgets"]:
-        limit = STATE["category_budgets"][category]
-        spent = sum(
-            e["amount"] for e in STATE["expenses"] if e["category"] == category
-        )
-    else:
-        category = "Overall"
-        limit = STATE["monthly_budget"]
-        spent = sum(e["amount"] for e in STATE["expenses"])
+class SQLiteStorage(StorageBackend):
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.storage_mode = "sqlite_local"
+        self.storage_label = f"SQLite Local ({db_path.name})"
+        self.is_persistent = True
+        self._lock = threading.RLock()
+        self._request_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._seen_alerts: set[str] = set()
+        self._init_schema()
 
-    remaining = max(0.0, limit - spent)
-    percentage = round((spent / limit) * 100, 1) if limit > 0 else 0.0
-    pct_display = int(round(percentage)) if percentage == int(percentage) else percentage
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
-    if percentage >= 100:
-        alert = "over limit"
-    elif percentage >= 80:
-        alert = "near limit"
-    else:
-        alert = "within budget"
-
-    return {
-        "category": category,
-        "budget": _format_num(limit),
-        "spent": _format_num(spent),
-        "remaining": _format_num(remaining),
-        "overspent": _format_num(max(0.0, spent - limit)),
-        "percentage": pct_display,
-        "budget_status": f"{pct_display}% used",
-        "alert": alert,
-    }
-
-
-def add_expense(amount: float, category: str, note: str) -> Dict[str, Any]:
-    """Add a validated expense to in-memory state and return updated status."""
-    if amount <= 0:
-        raise ValueError("Expense amount must be greater than zero.")
-
-    valid_category = (
-        category if category in STATE["category_budgets"] else "Others"
-    )
-    clean_note = note.strip() or valid_category
-
-    expense_record = {
-        "id": STATE["next_expense_id"],
-        "amount": float(amount),
-        "category": valid_category,
-        "note": clean_note,
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
-    }
-    STATE["next_expense_id"] += 1
-    STATE["expenses"].append(expense_record)
-
-    status = budget_status(valid_category)
-    return {
-        "expense": expense_record,
-        "status": status,
-    }
-
-
-def savings_progress() -> Dict[str, Any]:
-    """Calculate savings goal progress."""
-    goal = STATE["savings_goal"]
-    saved = STATE["already_saved"]
-    remaining = max(0.0, goal - saved)
-    percentage = round((saved / goal) * 100, 1) if goal > 0 else 0.0
-    pct_display = int(round(percentage)) if percentage == int(percentage) else percentage
-
-    return {
-        "savings_goal": _format_num(goal),
-        "already_saved": _format_num(saved),
-        "remaining_to_save": _format_num(remaining),
-        "percentage": pct_display,
-    }
-
-
-def spending_summary(category: Optional[str] = None) -> Dict[str, Any]:
-    """Return spending totals and remaining budget for a category or all categories."""
-    if category and category in STATE["category_budgets"]:
-        cat_expenses = [
-            e for e in STATE["expenses"] if e["category"] == category
-        ]
-        status = budget_status(category)
+    @staticmethod
+    def _row_to_tx(r: sqlite3.Row) -> Dict[str, Any]:
+        dt = datetime.fromisoformat(r["created_at"])
         return {
-            "scope": category,
-            "total_spent": status["spent"],
-            "budget": status["budget"],
-            "remaining": status["remaining"],
-            "percentage": status["percentage"],
-            "alert": status["alert"],
-            "count": len(cat_expenses),
+            "id": r["id"],
+            "amount": float(r["amount"]),
+            "category": r["category"],
+            "note": r["note"],
+            "merchant": r["merchant"] if "merchant" in r.keys() else None,
+            "month_key": r["month_key"],
+            "created_at": r["created_at"],
+            "display_time": dt.strftime("%d %b, %I:%M %p"),
         }
 
-    overall = budget_status(None)
-    by_category = {
-        cat: budget_status(cat) for cat in STATE["category_budgets"]
-    }
-    return {
-        "scope": "Overall",
-        "total_spent": overall["spent"],
-        "budget": overall["budget"],
-        "remaining": overall["remaining"],
-        "percentage": overall["percentage"],
-        "alert": overall["alert"],
-        "count": len(STATE["expenses"]),
-        "categories": by_category,
-    }
+    def _ensure_column(self, cur: sqlite3.Cursor, table: str, column: str, col_def: str) -> None:
+        cols = {row["name"] for row in cur.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+    def _init_schema(self) -> None:
+        with self._lock, self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS expenses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    amount REAL NOT NULL, category TEXT NOT NULL, note TEXT NOT NULL,
+                    merchant TEXT, month_key TEXT NOT NULL, created_at TEXT NOT NULL,
+                    created_ts REAL NOT NULL, is_deleted INTEGER NOT NULL DEFAULT 0,
+                    client_request_id TEXT
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_approvals (
+                    approval_id TEXT PRIMARY KEY, amount REAL NOT NULL, category TEXT NOT NULL,
+                    note TEXT NOT NULL, exceeds_budget INTEGER NOT NULL,
+                    current_remaining REAL NOT NULL, projected_remaining REAL NOT NULL,
+                    reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                    expires_ts REAL NOT NULL, action_type TEXT NOT NULL DEFAULT 'add',
+                    target_expense_id INTEGER
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL,
+                    expense_id INTEGER, details TEXT NOT NULL, created_at TEXT NOT NULL
+                )
+                """
+            )
+            self._ensure_column(cur, "expenses", "merchant", "TEXT")
+            self._ensure_column(cur, "pending_approvals", "action_type", "TEXT NOT NULL DEFAULT 'add'")
+            self._ensure_column(cur, "pending_approvals", "target_expense_id", "INTEGER")
+            for k, v in {
+                "monthly_budget": str(DEFAULT_MONTHLY_BUDGET),
+                "savings_goal_name": DEFAULT_SAVINGS_GOAL_NAME,
+                "savings_goal_target": str(DEFAULT_SAVINGS_GOAL_TARGET),
+            }.items():
+                cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+
+    def get_settings(self) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            data = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+            return {
+                "monthly_budget": float(data.get("monthly_budget", DEFAULT_MONTHLY_BUDGET)),
+                "savings_goal_name": data.get("savings_goal_name", DEFAULT_SAVINGS_GOAL_NAME),
+                "savings_goal_target": float(data.get("savings_goal_target", DEFAULT_SAVINGS_GOAL_TARGET)),
+            }
+
+    def add_expense(self, amount: float, category: str, note: str, merchant: Optional[str] = None, month_key: Optional[str] = None, client_request_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            mk = month_key or now.strftime("%Y-%m")
+            created_at = now.isoformat()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO expenses (amount, category, note, merchant, month_key, created_at, created_ts, is_deleted, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                (round(float(amount), 2), category, note, merchant, mk, created_at, time.time(), client_request_id),
+            )
+            eid = cur.lastrowid
+            cur.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", ("ADD_EXPENSE", eid, f"{category}: {amount} ({note})", created_at))
+            return {"id": eid, "amount": round(float(amount), 2), "category": category, "note": note, "merchant": merchant, "month_key": mk, "created_at": created_at, "display_time": now.strftime("%d %b, %I:%M %p")}
+
+    def list_expenses(self, month_key: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, amount, category, note, merchant, month_key, created_at FROM expenses WHERE month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT ?",
+                (month_key, limit),
+            ).fetchall()
+            return [self._row_to_tx(r) for r in rows]
+
+    def get_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
+        items = self.list_expenses(month_key=month_key, limit=1)
+        return items[0] if items else None
+
+    def delete_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            row = conn.execute("SELECT * FROM expenses WHERE month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (month_key,)).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE expenses SET is_deleted = 1 WHERE id = ?", (row["id"],))
+            conn.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", ("DELETE_EXPENSE", row["id"], f"Deleted {row['category']}: {row['amount']} ({row['note']})", now_ist().isoformat()))
+            return self._row_to_tx(row)
+
+    def edit_last_expense(self, month_key: str, new_amount: float, target_expense_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            if target_expense_id is not None:
+                row = conn.execute("SELECT * FROM expenses WHERE id = ? AND month_key = ? AND is_deleted = 0", (target_expense_id, month_key)).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM expenses WHERE month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (month_key,)).fetchone()
+            if not row:
+                return None
+            old_amt = float(row["amount"])
+            rounded_new = round(float(new_amount), 2)
+            conn.execute("UPDATE expenses SET amount = ? WHERE id = ?", (rounded_new, row["id"]))
+            conn.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", ("EDIT_EXPENSE", row["id"], f"Edited {row['category']}: {old_amt} -> {rounded_new}", now_ist().isoformat()))
+            res = self._row_to_tx(row)
+            res["old_amount"] = old_amt
+            res["amount"] = rounded_new
+            return res
+
+    def create_approval(self, amount: float, category: str, note: str, exceeds_budget: bool, current_remaining: float, projected_remaining: float, reason: str, action_type: str = "add", target_expense_id: Optional[int] = None) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            approval_id = f"apr_{uuid.uuid4().hex[:12]}"
+            expires_ts = time.time() + APPROVAL_TTL_SECONDS
+            created_at = now.isoformat()
+            conn.execute(
+                "INSERT INTO pending_approvals (approval_id, amount, category, note, exceeds_budget, current_remaining, projected_remaining, reason, status, created_at, expires_ts, action_type, target_expense_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+                (approval_id, round(float(amount), 2), category, note, 1 if exceeds_budget else 0, round(float(current_remaining), 2), round(float(projected_remaining), 2), reason, created_at, expires_ts, action_type, target_expense_id),
+            )
+            return {
+                "approval_id": approval_id, "amount": round(float(amount), 2), "category": category, "note": note,
+                "date": now.strftime("%d %b %Y, %I:%M %p"), "exceeds_budget": exceeds_budget,
+                "current_remaining": round(float(current_remaining), 2), "projected_remaining": round(float(projected_remaining), 2),
+                "reason": reason, "action_type": action_type, "target_expense_id": target_expense_id,
+                "status": "pending", "expires_ts": expires_ts, "expires_in_seconds": APPROVAL_TTL_SECONDS,
+            }
+
+    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            row = conn.execute("SELECT * FROM pending_approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+            if not row:
+                return None
+            status = row["status"]
+            if status == "pending" and time.time() > float(row["expires_ts"]):
+                conn.execute("UPDATE pending_approvals SET status = 'expired' WHERE approval_id = ?", (approval_id,))
+                status = "expired"
+            return {
+                "approval_id": row["approval_id"], "amount": float(row["amount"]), "category": row["category"],
+                "note": row["note"], "exceeds_budget": bool(row["exceeds_budget"]),
+                "current_remaining": float(row["current_remaining"]), "projected_remaining": float(row["projected_remaining"]),
+                "reason": row["reason"], "action_type": row["action_type"], "target_expense_id": row["target_expense_id"],
+                "status": status, "created_at": row["created_at"], "expires_ts": float(row["expires_ts"]),
+            }
+
+    def update_approval_status(self, approval_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (status, approval_id))
+        return self.get_approval(approval_id)
+
+    def find_recent_duplicate(self, amount: float, category: str, note: str, window_seconds: float) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            row = conn.execute(
+                "SELECT id, amount, category, note FROM expenses WHERE is_deleted = 0 AND amount = ? AND category = ? AND LOWER(note) = LOWER(?) AND created_ts >= ? ORDER BY id DESC LIMIT 1",
+                (round(float(amount), 2), category, note, time.time() - window_seconds),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_cached_request(self, client_request_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._request_cache.get(client_request_id)
+            if not item or time.time() - item[0] > 60.0:
+                self._request_cache.pop(client_request_id, None)
+                return None
+            return item[1]
+
+    def save_cached_request(self, client_request_id: str, response_payload: Dict[str, Any]) -> None:
+        with self._lock:
+            if len(self._request_cache) > 200:
+                self._request_cache.clear()
+            self._request_cache[client_request_id] = (time.time(), response_payload)
+
+    def mark_alerts_seen(self, alert_keys: List[str]) -> List[str]:
+        with self._lock:
+            fresh = [k for k in alert_keys if k not in self._seen_alerts]
+            self._seen_alerts.update(fresh)
+            self._seen_alerts.intersection_update(set(alert_keys))
+            return fresh
+
+    def log_audit(self, action: str, expense_id: Optional[int], details: str) -> None:
+        with self._lock, self._conn() as conn:
+            conn.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", (action, expense_id, details, now_ist().isoformat()))
 
 
-def undo_last_expense() -> Optional[Dict[str, Any]]:
-    """Remove the most recently added expense if available."""
-    if not STATE["expenses"]:
-        return None
-    removed = STATE["expenses"].pop()
-    return removed
+class InMemoryStorage(StorageBackend):
+    """Thread-safe ephemeral in-memory storage fallback for serverless deployments (e.g., Vercel)."""
 
-
-def get_dashboard_snapshot() -> Dict[str, Any]:
-    """Build complete dashboard payload computed in Python."""
-    overall = budget_status(None)
-    now = datetime.now()
-    days_in_month = calendar.monthrange(now.year, now.month)[1]
-    days_remaining = max(1, days_in_month - now.day + 1)
-    safe_to_spend_today = round(overall["remaining"] / days_remaining, 2)
-
-    categories = [
-        budget_status(cat) for cat in STATE["category_budgets"]
-    ]
-    savings = savings_progress()
-    recent = [
-        {
-            "id": e["id"],
-            "amount": _format_num(e["amount"]),
-            "category": e["category"],
-            "note": e["note"],
-            "timestamp": e["timestamp"],
+    def __init__(self, reason: str = "Serverless Demo Mode") -> None:
+        self.storage_mode = "memory_demo"
+        self.storage_label = f"In-Memory Demo ({reason})"
+        self.is_persistent = False
+        self._lock = threading.RLock()
+        self._next_id = 1
+        self._expenses: List[Dict[str, Any]] = []
+        self._approvals: Dict[str, Dict[str, Any]] = {}
+        self._audit_log: List[Dict[str, Any]] = []
+        self._request_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._seen_alerts: set[str] = set()
+        self._settings = {
+            "monthly_budget": DEFAULT_MONTHLY_BUDGET,
+            "savings_goal_name": DEFAULT_SAVINGS_GOAL_NAME,
+            "savings_goal_target": DEFAULT_SAVINGS_GOAL_TARGET,
         }
-        for e in reversed(STATE["expenses"])
-    ]
 
-    return {
-        "user_name": STATE["user_name"],
-        "monthly_budget": overall["budget"],
-        "total_spent": overall["spent"],
-        "remaining_budget": overall["remaining"],
-        "overall_percentage": overall["percentage"],
-        "safe_to_spend_today": _format_num(safe_to_spend_today),
-        "days_remaining": days_remaining,
-        "categories": categories,
-        "savings": savings,
-        "recent_expenses": recent,
-    }
+    @staticmethod
+    def _pub(e: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: e[k] for k in ("id", "amount", "category", "note", "merchant", "month_key", "created_at", "display_time")}
+
+    def get_settings(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._settings)
+
+    def add_expense(self, amount: float, category: str, note: str, merchant: Optional[str] = None, month_key: Optional[str] = None, client_request_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock:
+            now = now_ist()
+            eid = self._next_id
+            self._next_id += 1
+            rec = {
+                "id": eid, "amount": round(float(amount), 2), "category": category, "note": note,
+                "merchant": merchant, "month_key": month_key or now.strftime("%Y-%m"),
+                "created_at": now.isoformat(), "created_ts": time.time(),
+                "display_time": now.strftime("%d %b, %I:%M %p"), "is_deleted": False,
+                "client_request_id": client_request_id,
+            }
+            self._expenses.append(rec)
+            self._audit_log.append({"action": "ADD_EXPENSE", "expense_id": eid, "details": f"{category}: {amount} ({note})", "created_at": now.isoformat()})
+            return self._pub(rec)
+
+    def list_expenses(self, month_key: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [self._pub(e) for e in reversed(self._expenses) if not e["is_deleted"] and e["month_key"] == month_key][:limit]
+
+    def get_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
+        items = self.list_expenses(month_key=month_key, limit=1)
+        return items[0] if items else None
+
+    def delete_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            for e in reversed(self._expenses):
+                if not e["is_deleted"] and e["month_key"] == month_key:
+                    e["is_deleted"] = True
+                    self._audit_log.append({"action": "DELETE_EXPENSE", "expense_id": e["id"], "details": f"Deleted {e['category']}: {e['amount']}", "created_at": now_ist().isoformat()})
+                    return self._pub(e)
+            return None
+
+    def edit_last_expense(self, month_key: str, new_amount: float, target_expense_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            for e in reversed(self._expenses):
+                if e["is_deleted"] or e["month_key"] != month_key:
+                    continue
+                if target_expense_id is not None and e["id"] != target_expense_id:
+                    continue
+                old_amt = float(e["amount"])
+                e["amount"] = round(float(new_amount), 2)
+                self._audit_log.append({"action": "EDIT_EXPENSE", "expense_id": e["id"], "details": f"Edited {old_amt} -> {e['amount']}", "created_at": now_ist().isoformat()})
+                res = self._pub(e)
+                res["old_amount"] = old_amt
+                return res
+            return None
+
+    def create_approval(self, amount: float, category: str, note: str, exceeds_budget: bool, current_remaining: float, projected_remaining: float, reason: str, action_type: str = "add", target_expense_id: Optional[int] = None) -> Dict[str, Any]:
+        with self._lock:
+            now = now_ist()
+            approval_id = f"apr_{uuid.uuid4().hex[:12]}"
+            item = {
+                "approval_id": approval_id, "amount": round(float(amount), 2), "category": category, "note": note,
+                "date": now.strftime("%d %b %Y, %I:%M %p"), "exceeds_budget": exceeds_budget,
+                "current_remaining": round(float(current_remaining), 2), "projected_remaining": round(float(projected_remaining), 2),
+                "reason": reason, "action_type": action_type, "target_expense_id": target_expense_id,
+                "status": "pending", "created_at": now.isoformat(), "expires_ts": time.time() + APPROVAL_TTL_SECONDS,
+                "expires_in_seconds": APPROVAL_TTL_SECONDS,
+            }
+            self._approvals[approval_id] = item
+            return dict(item)
+
+    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._approvals.get(approval_id)
+            if not item:
+                return None
+            if item["status"] == "pending" and time.time() > item["expires_ts"]:
+                item["status"] = "expired"
+            return dict(item)
+
+    def update_approval_status(self, approval_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._approvals.get(approval_id)
+            if not item:
+                return None
+            item["status"] = status
+            return dict(item)
+
+    def find_recent_duplicate(self, amount: float, category: str, note: str, window_seconds: float) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            cutoff = time.time() - window_seconds
+            for e in reversed(self._expenses):
+                if not e["is_deleted"] and e["amount"] == round(float(amount), 2) and e["category"] == category and e["note"].lower() == note.lower() and e["created_ts"] >= cutoff:
+                    return dict(e)
+            return None
+
+    def get_cached_request(self, client_request_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._request_cache.get(client_request_id)
+            if not item or time.time() - item[0] > 60.0:
+                self._request_cache.pop(client_request_id, None)
+                return None
+            return item[1]
+
+    def save_cached_request(self, client_request_id: str, response_payload: Dict[str, Any]) -> None:
+        with self._lock:
+            if len(self._request_cache) > 200:
+                self._request_cache.clear()
+            self._request_cache[client_request_id] = (time.time(), response_payload)
+
+    def mark_alerts_seen(self, alert_keys: List[str]) -> List[str]:
+        with self._lock:
+            fresh = [k for k in alert_keys if k not in self._seen_alerts]
+            self._seen_alerts.update(fresh)
+            self._seen_alerts.intersection_update(set(alert_keys))
+            return fresh
+
+    def log_audit(self, action: str, expense_id: Optional[int], details: str) -> None:
+        with self._lock:
+            self._audit_log.append({"action": action, "expense_id": expense_id, "details": details, "created_at": now_ist().isoformat()})
 
 
-# ---------------------------------------------------------------------------
-# Natural Language Parsing & Coach Suggestions
-# ---------------------------------------------------------------------------
-
-
-def _detect_category(text: str) -> str:
-    lower = text.lower()
-    for category, keywords in CATEGORY_KEYWORDS.items():
-        for kw in keywords:
-            if re.search(rf"\b{re.escape(kw)}\b", lower):
-                return category
-    return "Others"
-
-
-def _extract_amount(text: str) -> Optional[float]:
-    # Match numbers like 120, 120.50, ₹120, Rs.120
-    matches = re.findall(r"(?<!\w)(\d+(?:\.\d{1,2})?)(?!\w)", text)
-    if not matches:
-        return None
+def create_storage_backend() -> StorageBackend:
+    is_vercel = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+    if is_vercel or os.environ.get("ARTHASAATHI_STORAGE", "").lower() == "memory":
+        return InMemoryStorage(reason="Vercel Serverless" if is_vercel else "Configured")
+    db_path = Path(os.environ.get("ARTHASAATHI_DB_PATH", str(BASE_DIR / "arthasathi.db")))
     try:
-        val = float(matches[0])
-        return val if val > 0 else None
-    except ValueError:
-        return None
+        return SQLiteStorage(db_path=db_path)
+    except Exception:
+        return InMemoryStorage(reason="SQLite Unavailable")
 
 
-def _build_note(text: str, category: str) -> str:
-    lower = text.lower()
-    for kw in CATEGORY_KEYWORDS.get(category, []):
-        if re.search(rf"\b{re.escape(kw)}\b", lower):
-            return kw.capitalize()
+storage: StorageBackend = create_storage_backend()
 
-    # Fallback: strip numbers and common filler words
-    cleaned = re.sub(r"\d+(?:\.\d{1,2})?", "", text)
-    cleaned = re.sub(
-        r"\b(spent|on|for|ki|lo|kharchu|chesa|paid|rs|inr|rupees|bought)\b",
-        "",
-        cleaned,
-        flags=re.IGNORECASE,
+
+# ==============================================================================
+# Execution Timeline Tracker
+# ==============================================================================
+
+class ExecutionTimeline:
+    def __init__(self) -> None:
+        self.events: List[Dict[str, Any]] = []
+        self._started = time.perf_counter()
+
+    def add_event(
+        self,
+        title: str,
+        description: str,
+        status: str = "completed",
+        tool_name: Optional[str] = None,
+        result_summary: Optional[str] = None,
+        duration_ms: Optional[float] = None,
+    ) -> None:
+        self.events.append({
+            "step": len(self.events) + 1,
+            "title": title,
+            "tool_name": tool_name,
+            "status": status,
+            "description": description,
+            "result_summary": result_summary or "",
+            "duration_ms": round(duration_ms, 2) if duration_ms is not None else None,
+        })
+
+    def total_duration_ms(self) -> float:
+        return round((time.perf_counter() - self._started) * 1000.0, 2)
+
+
+# ==============================================================================
+# Real Agent Tool System & Safe-to-Spend / Simulation Engines
+# ==============================================================================
+
+def tool_budget_status() -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    settings = storage.get_settings()
+    month_key = current_month_key()
+    expenses = storage.list_expenses(month_key=month_key, limit=1000)
+
+    monthly_budget = max(0.0, float(settings["monthly_budget"]))
+    total_spent = round(sum(e["amount"] for e in expenses), 2)
+    remaining_balance = round(monthly_budget - total_spent, 2)
+    utilization_pct = round((total_spent / monthly_budget) * 100.0, 1) if monthly_budget > 0 else 100.0
+    status = "invalid_budget" if monthly_budget <= 0 else ("overspent" if remaining_balance < 0 else ("warning" if utilization_pct >= 80.0 else "healthy"))
+
+    return {
+        "ok": True,
+        "tool": "budget_status",
+        "duration_ms": (time.perf_counter() - t0) * 1000.0,
+        "data": {
+            "month_key": month_key,
+            "month_label": now_ist().strftime("%B %Y"),
+            "monthly_budget": monthly_budget,
+            "total_spent": total_spent,
+            "remaining_balance": remaining_balance,
+            "utilization_pct": utilization_pct,
+            "transaction_count": len(expenses),
+            "status": status,
+        },
+        "summary": f"Budget {format_currency(monthly_budget)} | Spent {format_currency(total_spent)} ({utilization_pct}%) | Remaining {format_currency(remaining_balance)}",
+    }
+
+
+def tool_safe_to_spend_today(budget_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    if budget_data is None:
+        budget_data = tool_budget_status()["data"]
+
+    settings = storage.get_settings()
+    today = now_ist()
+    days_in_month = calendar.monthrange(today.year, today.month)[1]
+    remaining_days = max(1, days_in_month - today.day + 1)
+    remaining_balance = float(budget_data["remaining_balance"])
+    monthly_budget = float(budget_data["monthly_budget"])
+    savings_target = max(0.0, float(settings["savings_goal_target"]))
+
+    if monthly_budget <= 0:
+        daily_allowance, recommended_daily, status = 0.0, 0.0, "invalid_budget"
+        note = "Monthly budget valid ga set cheyaledu."
+    elif remaining_balance <= 0:
+        daily_allowance, recommended_daily, status = 0.0, 0.0, "exhausted"
+        note = f"Remaining balance {format_currency(remaining_balance)} undi. Eroju new non-essential expenses avoid cheyandi."
+    else:
+        daily_allowance = round(remaining_balance / remaining_days, 2)
+        disposable = remaining_balance - savings_target
+        if disposable > 0:
+            recommended_daily = round(disposable / remaining_days, 2)
+            note = f"Daily allowance {format_currency(daily_allowance)}/day. {format_currency(savings_target)} savings protect cheyali ante <= {format_currency(recommended_daily)}/day safe."
+        else:
+            recommended_daily = round(daily_allowance * 0.7, 2)
+            note = f"Daily allowance {format_currency(daily_allowance)}/day undi, kani savings goal reserve tight ga undi—max {format_currency(recommended_daily)}/day."
+        status = "tight" if daily_allowance < 75 else ("caution" if daily_allowance < 150 else "comfortable")
+
+    return {
+        "ok": True,
+        "tool": "safe_to_spend_today",
+        "duration_ms": (time.perf_counter() - t0) * 1000.0,
+        "data": {
+            "daily_allowance": daily_allowance,
+            "recommended_daily_spend": recommended_daily,
+            "remaining_days": remaining_days,
+            "days_in_month": days_in_month,
+            "today_day": today.day,
+            "status": status,
+            "note": note,
+        },
+        "summary": f"Daily allowance {format_currency(daily_allowance)}/day ({remaining_days} days left) | Recommended <= {format_currency(recommended_daily)}/day",
+    }
+
+
+def tool_category_summary() -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    expenses = storage.list_expenses(month_key=current_month_key(), limit=1000)
+    totals: Dict[str, float] = {cat: 0.0 for cat in CATEGORIES}
+    counts: Dict[str, int] = {cat: 0 for cat in CATEGORIES}
+    total_spent = 0.0
+
+    for exp in expenses:
+        cat = exp["category"] if exp["category"] in totals else "Other"
+        amt = float(exp["amount"])
+        totals[cat] += amt
+        counts[cat] += 1
+        total_spent += amt
+
+    breakdown: List[Dict[str, Any]] = []
+    for cat in CATEGORIES:
+        amt = round(totals[cat], 2)
+        if amt > 0:
+            soft_limit = CATEGORY_SOFT_LIMITS.get(cat, 1000.0)
+            breakdown.append({
+                "category": cat,
+                "amount": amt,
+                "count": counts[cat],
+                "pct_of_spent": round((amt / total_spent) * 100.0, 1) if total_spent > 0 else 0.0,
+                "soft_limit": soft_limit,
+                "limit_pct": round((amt / soft_limit) * 100.0, 1) if soft_limit > 0 else 0.0,
+            })
+
+    breakdown.sort(key=lambda x: x["amount"], reverse=True)
+    top_cat = breakdown[0] if breakdown else None
+    summary = (
+        f"{len(breakdown)} active categories | Top: {top_cat['category']} ({format_currency(top_cat['amount'])}, {top_cat['pct_of_spent']}%)"
+        if top_cat else "Ee month lo inka expenses record avvaledu"
     )
-    cleaned = " ".join(cleaned.split()).strip(" -.,!?")
-    return cleaned.capitalize() if cleaned else category
+    return {
+        "ok": True,
+        "tool": "category_summary",
+        "duration_ms": (time.perf_counter() - t0) * 1000.0,
+        "data": {"total_spent": round(total_spent, 2), "categories": breakdown, "top_category": top_cat},
+        "summary": summary,
+    }
 
 
-def _build_suggestion(category: str, alert: str) -> str:
-    if alert == "over limit":
-        if category == "Food":
-            return "Food budget daatindi! Repu intlo tinu and extra snacks avoid chey."
-        return f"{category} budget limit daatindi. Ee week {category.lower()} kharchu tagginchandi."
-    if alert == "near limit":
-        if category == "Food":
-            return "Food budget daggaraga undi, repu intlo tinu"
-        if category == "Travel":
-            return "Travel budget daggaraga undi, bus or walking prefer chey."
-        if category == "Shopping":
-            return "Shopping budget daggaraga undi, non-urgent items next month ki pettu."
-        return f"{category} budget daggaraga undi, koncham jagrattaga kharchu chey."
-    return f"{category} budget control lo undi. Keep tracking!"
+def tool_savings_goal_status(budget_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    if budget_data is None:
+        budget_data = tool_budget_status()["data"]
+    settings = storage.get_settings()
+    goal_name = settings["savings_goal_name"]
+    target_amount = max(1.0, float(settings["savings_goal_target"]))
+    remaining_balance = float(budget_data["remaining_balance"])
+
+    projected_savings = round(max(0.0, min(remaining_balance, target_amount)), 2)
+    surplus_over_goal = round(remaining_balance - target_amount, 2)
+    progress_pct = round(min(100.0, max(0.0, (remaining_balance / target_amount) * 100.0)), 1)
+    status = "on_track" if remaining_balance >= target_amount else ("at_risk" if remaining_balance > 0 else "missed")
+
+    return {
+        "ok": True,
+        "tool": "savings_goal_status",
+        "duration_ms": (time.perf_counter() - t0) * 1000.0,
+        "data": {
+            "name": goal_name,
+            "target_amount": target_amount,
+            "available_towards_goal": projected_savings,
+            "remaining_balance": remaining_balance,
+            "surplus_over_goal": surplus_over_goal,
+            "progress_pct": progress_pct,
+            "status": status,
+        },
+        "summary": f"Goal '{goal_name}': {format_currency(target_amount)} target | Buffer covers {progress_pct}% ({status.replace('_', ' ')})",
+    }
 
 
-def _is_question(text: str) -> bool:
-    lower = text.lower()
-    question_signals = [
-        "?",
-        "entha",
-        "how much",
-        "summary",
-        "status",
-        "remaining",
-        "left",
-        "total",
-        "savings",
-        "goal",
-        "cheppu",
-        "budget",
-    ]
-    return any(sig in lower for sig in question_signals)
+def tool_simulate_expense(
+    amount: float,
+    category: str = "Other",
+    budget_data: Optional[Dict[str, Any]] = None,
+    safe_data: Optional[Dict[str, Any]] = None,
+    cat_data: Optional[Dict[str, Any]] = None,
+    savings_data: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    if amount <= 0 or amount > 1_000_000:
+        return {"ok": False, "tool": "simulate_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "error": "Simulation amount must be positive and realistic.", "summary": "Simulation rejected"}
+
+    safe_cat = category if category in CATEGORIES else "Other"
+    budget_data = budget_data or tool_budget_status()["data"]
+    safe_data = safe_data or tool_safe_to_spend_today(budget_data)["data"]
+    cat_data = cat_data or tool_category_summary()["data"]
+    savings_data = savings_data or tool_savings_goal_status(budget_data)["data"]
+
+    monthly_budget = float(budget_data["monthly_budget"])
+    cur_spent = float(budget_data["total_spent"])
+    cur_remaining = float(budget_data["remaining_balance"])
+    remaining_days = max(1, int(safe_data["remaining_days"]))
+    goal_target = float(savings_data["target_amount"])
+
+    sim_spent = round(cur_spent + amount, 2)
+    sim_remaining = round(cur_remaining - amount, 2)
+    sim_util_pct = round((sim_spent / monthly_budget) * 100.0, 1) if monthly_budget > 0 else 100.0
+    sim_daily_allowance = round(max(0.0, sim_remaining) / remaining_days, 2)
+
+    cur_cat_entry = next((c for c in cat_data["categories"] if c["category"] == safe_cat), None)
+    cur_cat_spent = float(cur_cat_entry["amount"]) if cur_cat_entry else 0.0
+    sim_cat_spent = round(cur_cat_spent + amount, 2)
+    cat_soft_limit = CATEGORY_SOFT_LIMITS.get(safe_cat, 1000.0)
+    sim_cat_limit_pct = round((sim_cat_spent / cat_soft_limit) * 100.0, 1) if cat_soft_limit > 0 else 0.0
+
+    cur_surplus = round(cur_remaining - goal_target, 2)
+    sim_surplus = round(sim_remaining - goal_target, 2)
+    sim_goal_pct = round(min(100.0, max(0.0, (sim_remaining / goal_target) * 100.0)), 1) if goal_target > 0 else 100.0
+
+    if sim_remaining < 0:
+        verdict, verdict_label = "not_recommended", "Over Budget Risk"
+        impact_msg = f"Ee {format_currency(amount)} spend chesthe budget {format_currency(abs(sim_remaining))} exceed avuthundi!"
+    elif sim_surplus < 0:
+        verdict, verdict_label = "caution", "Affects Savings Goal"
+        impact_msg = f"Budget lopale untundi (remaining {format_currency(sim_remaining)}), kani mee {format_currency(goal_target)} savings goal ki {format_currency(abs(sim_surplus))} shortfall vasthundi."
+    elif sim_daily_allowance < 75:
+        verdict, verdict_label = "caution", "Tight Daily Buffer"
+        impact_msg = f"Savings goal inka safe (extra buffer {format_currency(sim_surplus)}), kani daily allowance {format_currency(sim_daily_allowance)}/day ki tagguthundi."
+    else:
+        verdict, verdict_label = "affordable", "Safe & Affordable"
+        impact_msg = f"Safe ga afford cheyachu! Remaining {format_currency(sim_remaining)} untundi & savings goal still 100% covered ({format_currency(sim_surplus)} extra buffer)."
+
+    sim_data = {
+        "amount": round(float(amount), 2),
+        "category": safe_cat,
+        "current_spent": cur_spent,
+        "simulated_spent": sim_spent,
+        "current_remaining": cur_remaining,
+        "simulated_remaining": sim_remaining,
+        "current_utilization_pct": budget_data["utilization_pct"],
+        "simulated_utilization_pct": sim_util_pct,
+        "current_daily_allowance": safe_data["daily_allowance"],
+        "simulated_daily_allowance": sim_daily_allowance,
+        "current_category_spent": cur_cat_spent,
+        "simulated_category_spent": sim_cat_spent,
+        "category_soft_limit": cat_soft_limit,
+        "simulated_category_limit_pct": sim_cat_limit_pct,
+        "savings_goal_target": goal_target,
+        "current_goal_progress_pct": savings_data["progress_pct"],
+        "simulated_goal_progress_pct": sim_goal_pct,
+        "current_surplus_over_goal": cur_surplus,
+        "simulated_surplus_over_goal": sim_surplus,
+        "requires_approval_if_spent": amount > APPROVAL_THRESHOLD_RS or amount > cur_remaining,
+        "verdict": verdict,
+        "verdict_label": verdict_label,
+        "impact_summary": impact_msg,
+    }
+    return {
+        "ok": True,
+        "tool": "simulate_expense",
+        "duration_ms": (time.perf_counter() - t0) * 1000.0,
+        "data": sim_data,
+        "summary": f"Simulated {format_currency(amount)} ({safe_cat}): Remaining {format_currency(cur_remaining)} -> {format_currency(sim_remaining)} | {verdict_label}",
+    }
 
 
-def _is_undo(text: str) -> bool:
-    lower = text.lower().strip()
-    undo_phrases = [
-        "undo",
-        "last expense delete",
-        "delete last",
-        "remove last",
-        "cancel last",
-        "last entry delete",
-        "delete chey",
-    ]
-    return any(phrase in lower for phrase in undo_phrases)
+def tool_spending_insights() -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    expenses = storage.list_expenses(month_key=current_month_key(), limit=1000)
+    budget_data = tool_budget_status()["data"]
+    cat_data = tool_category_summary()["data"]
+    days_elapsed = max(1, now_ist().day)
+    tx_count = len(expenses)
+    total_spent = float(budget_data["total_spent"])
+    avg_tx = round(total_spent / tx_count, 2) if tx_count > 0 else 0.0
+    avg_daily = round(total_spent / days_elapsed, 2)
+    highest_tx = max(expenses, key=lambda e: e["amount"]) if expenses else None
+
+    return {
+        "ok": True,
+        "tool": "spending_insights",
+        "duration_ms": (time.perf_counter() - t0) * 1000.0,
+        "data": {
+            "transaction_count": tx_count,
+            "total_spent": total_spent,
+            "days_elapsed": days_elapsed,
+            "average_tx_amount": avg_tx,
+            "average_daily_spend": avg_daily,
+            "top_category": cat_data["top_category"],
+            "highest_expense": highest_tx,
+            "discretionary_count": sum(1 for e in expenses if e["category"] in DISCRETIONARY_CATEGORIES),
+        },
+        "summary": f"{tx_count} tx | Avg/day {format_currency(avg_daily)} | Avg/tx {format_currency(avg_tx)}" if tx_count > 0 else "No spending data yet this month",
+    }
 
 
-def _is_restricted_finance(text: str) -> bool:
-    lower = text.lower()
-    return any(
-        re.search(rf"\b{re.escape(kw)}\b", lower)
-        for kw in RESTRICTED_FINANCE_KEYWORDS
+def tool_add_expense(amount: float, category: str, note: str, merchant: Optional[str] = None, client_request_id: Optional[str] = None, bypass_approval_check: bool = False) -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    if amount <= 0 or amount > 1_000_000:
+        return {"ok": False, "tool": "add_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "error": "Amount must be greater than ₹0 and within valid student budget limits.", "summary": "Validation failed: invalid expense amount"}
+
+    safe_category = category if category in CATEGORIES else "Other"
+    clean_note = (note or safe_category).strip()[:120]
+    clean_merchant = merchant.strip()[:80] if merchant else None
+
+    if storage.find_recent_duplicate(amount, safe_category, clean_note, DUPLICATE_WINDOW_SECONDS):
+        return {"ok": False, "tool": "add_expense", "duplicate": True, "duration_ms": (time.perf_counter() - t0) * 1000.0, "error": "Duplicate transaction prevented (same expense submitted within 3 seconds).", "summary": f"Duplicate skipped for {format_currency(amount)} ({safe_category})"}
+
+    remaining = float(tool_budget_status()["data"]["remaining_balance"])
+    exceeds_threshold = amount > APPROVAL_THRESHOLD_RS
+    exceeds_budget = amount > remaining
+
+    if not bypass_approval_check and (exceeds_threshold or exceeds_budget):
+        reasons = []
+        if exceeds_threshold:
+            reasons.append(f"Amount exceeds {format_currency(APPROVAL_THRESHOLD_RS)} approval limit")
+        if exceeds_budget:
+            reasons.append(f"Exceeds remaining budget by {format_currency(round(amount - max(0.0, remaining), 2))}")
+        approval = storage.create_approval(
+            amount=amount, category=safe_category, note=clean_note,
+            exceeds_budget=exceeds_budget, current_remaining=remaining,
+            projected_remaining=round(remaining - amount, 2), reason=" & ".join(reasons), action_type="add",
+        )
+        return {"ok": True, "requires_approval": True, "tool": "add_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "approval_request": approval, "summary": f"Approval required ({approval['approval_id']}): {format_currency(amount)} ({safe_category})"}
+
+    tx = storage.add_expense(amount=amount, category=safe_category, note=clean_note, merchant=clean_merchant, client_request_id=client_request_id)
+    return {"ok": True, "requires_approval": False, "tool": "add_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "transaction": tx, "summary": f"Inserted TX #{tx['id']}: {format_currency(tx['amount'])} in {tx['category']}"}
+
+
+def tool_delete_last_expense() -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    deleted = storage.delete_last_expense(month_key=current_month_key())
+    dur = (time.perf_counter() - t0) * 1000.0
+    if not deleted:
+        return {"ok": False, "tool": "delete_last_expense", "duration_ms": dur, "error": "No active expense found in this month to delete.", "summary": "No expense found to undo"}
+    return {"ok": True, "tool": "delete_last_expense", "duration_ms": dur, "deleted": deleted, "summary": f"Deleted TX #{deleted['id']}: {format_currency(deleted['amount'])} ({deleted['category']} - {deleted['note']})"}
+
+
+def tool_edit_last_expense(new_amount: float, target_expense_id: Optional[int] = None, bypass_approval_check: bool = False) -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    if new_amount <= 0 or new_amount > 1_000_000:
+        return {"ok": False, "tool": "edit_last_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "error": "New amount must be greater than ₹0 and within valid budget limits.", "summary": "Validation failed"}
+
+    month_key = current_month_key()
+    last_tx = storage.get_last_expense(month_key=month_key)
+    if not last_tx:
+        return {"ok": False, "tool": "edit_last_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "error": "Ee month lo edit cheyadaniki active expenses emi levu.", "summary": "No active expense to edit"}
+
+    remaining = float(tool_budget_status()["data"]["remaining_balance"])
+    delta = round(float(new_amount) - float(last_tx["amount"]), 2)
+    exceeds_budget = delta > remaining
+
+    if not bypass_approval_check and ((new_amount > APPROVAL_THRESHOLD_RS and delta > 0) or exceeds_budget):
+        reasons = []
+        if new_amount > APPROVAL_THRESHOLD_RS and delta > 0:
+            reasons.append(f"Edited amount exceeds {format_currency(APPROVAL_THRESHOLD_RS)}")
+        if exceeds_budget:
+            reasons.append("Edit exceeds remaining budget")
+        approval = storage.create_approval(
+            amount=new_amount, category=last_tx["category"],
+            note=f"Edit TX #{last_tx['id']}: {last_tx['note']} ({format_currency(last_tx['amount'])} -> {format_currency(new_amount)})",
+            exceeds_budget=exceeds_budget, current_remaining=remaining,
+            projected_remaining=round(remaining - delta, 2), reason=" & ".join(reasons),
+            action_type="edit", target_expense_id=last_tx["id"],
+        )
+        return {"ok": True, "requires_approval": True, "tool": "edit_last_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "approval_request": approval, "summary": f"Approval required to edit TX #{last_tx['id']} to {format_currency(new_amount)}"}
+
+    updated = storage.edit_last_expense(month_key=month_key, new_amount=new_amount, target_expense_id=target_expense_id or last_tx["id"])
+    if not updated:
+        return {"ok": False, "tool": "edit_last_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "error": "Could not locate transaction to edit.", "summary": "Edit failed"}
+    return {"ok": True, "requires_approval": False, "tool": "edit_last_expense", "duration_ms": (time.perf_counter() - t0) * 1000.0, "edited": updated, "summary": f"Edited TX #{updated['id']}: {format_currency(updated['old_amount'])} -> {format_currency(updated['amount'])}"}
+
+
+# ==============================================================================
+# Proactive Financial Intelligence Engine
+# ==============================================================================
+
+def build_proactive_alerts(budget_data: Dict[str, Any], safe_data: Dict[str, Any], cat_data: Dict[str, Any], savings_data: Dict[str, Any]) -> List[Dict[str, str]]:
+    alerts: List[Dict[str, str]] = []
+    expenses = storage.list_expenses(month_key=budget_data["month_key"], limit=1000)
+    remaining = float(budget_data["remaining_balance"])
+    monthly_budget = float(budget_data["monthly_budget"])
+    total_spent = float(budget_data["total_spent"])
+    util_pct = float(budget_data["utilization_pct"])
+
+    if remaining < 0:
+        alerts.append({"key": "budget_overspent", "level": "danger", "title": "Monthly Budget Exceeded", "message": f"Budget {format_currency(abs(remaining))} ekkuva ayindi! Non-essential kharchulu konni days pause cheyadam best."})
+    elif util_pct >= 80.0:
+        alerts.append({"key": "budget_80_pct", "level": "warning", "title": f"{util_pct}% Budget Used", "message": f"Ee month budget lo {util_pct}% aipoyindi. Inka {format_currency(remaining)} matrame undi."})
+
+    days_elapsed = max(1, now_ist().day)
+    if len(expenses) >= 2 and remaining > 0 and monthly_budget > 0:
+        daily_burn = total_spent / days_elapsed
+        if daily_burn * int(safe_data["days_in_month"]) > monthly_budget * 1.08 and util_pct < 80.0:
+            alerts.append({"key": "burn_rate_risk", "level": "warning", "title": "Budget Exhaustion Risk", "message": f"Current daily pace ({format_currency(daily_burn)}/day) continue aithe month end lopu budget exhaust avvochu."})
+
+    for item in cat_data.get("categories", []):
+        if item["limit_pct"] >= 80.0:
+            alerts.append({"key": f"cat_limit_{item['category']}", "level": "warning" if item["limit_pct"] >= 100.0 else "info", "title": f"{item['category']} at {item['limit_pct']}% of Limit", "message": f"{item['category']} lo {format_currency(item['amount'])} ({item['limit_pct']}% of {format_currency(item['soft_limit'])} guideline) spend ayindi."})
+
+    if len(expenses) >= 3 and monthly_budget > 0:
+        latest = expenses[0]
+        prior_avg = sum(e["amount"] for e in expenses[1:]) / max(1, len(expenses) - 1)
+        if latest["amount"] >= max(prior_avg * 2.2, monthly_budget * 0.2):
+            alerts.append({"key": f"unusual_tx_{latest['id']}", "level": "info", "title": "Unusually High Expense Detected", "message": f"Recent '{latest['note']}' ({format_currency(latest['amount'])}) mee usual average ({format_currency(prior_avg)}) kanna chala ekkuva."})
+
+    disc_hits = [e for e in expenses[:8] if e["category"] in DISCRETIONARY_CATEGORIES]
+    if len(disc_hits) >= 3:
+        alerts.append({"key": "pattern_discretionary", "level": "info", "title": "Frequent Discretionary Spending", "message": f"Recent ga {len(disc_hits)} Entertainment/Shopping expenses ({format_currency(sum(e['amount'] for e in disc_hits))}) add ayyayi — koncham slow chesthe savings safe untayi."})
+
+    if savings_data["status"] == "at_risk" and remaining > 0:
+        alerts.append({"key": "savings_at_risk", "level": "info", "title": "Savings Goal Delay Risk", "message": f"Mee {format_currency(savings_data['target_amount'])} savings goal cover avvadaniki inka {format_currency(abs(savings_data['surplus_over_goal']))} buffer short undi."})
+
+    seen: set[str] = set()
+    return [a for a in alerts if not (a["key"] in seen or seen.add(a["key"]))]
+
+
+_gemini_status_lock = threading.RLock()
+_gemini_runtime_state: Dict[str, Any] = {
+    "state": "untested",  # "untested" | "active" | "fallback"
+    "last_error": None,
+    "last_model": None,
+}
+
+
+def current_gemini_model() -> str:
+    raw = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
+    if raw.startswith("models/"):
+        raw = raw[len("models/"):].strip()
+    return raw or DEFAULT_GEMINI_MODEL
+
+
+def _record_gemini_status(state: str, model: Optional[str], last_error: Optional[str] = None) -> None:
+    with _gemini_status_lock:
+        _gemini_runtime_state["state"] = state
+        _gemini_runtime_state["last_error"] = last_error
+        _gemini_runtime_state["last_model"] = model
+
+
+def get_gemini_status() -> Dict[str, Any]:
+    configured = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    model = current_gemini_model()
+    if not configured:
+        return {
+            "configured": False,
+            "model": model,
+            "state": "unconfigured",
+            "last_error": None,
+        }
+    with _gemini_status_lock:
+        state = _gemini_runtime_state["state"]
+        last_error = _gemini_runtime_state["last_error"]
+        last_model = _gemini_runtime_state["last_model"] or model
+    return {
+        "configured": True,
+        "model": last_model,
+        "state": state,  # "untested" | "active" | "fallback"
+        "last_error": last_error,
+    }
+
+
+def _log_gemini_error(model: str, reason: str, detail: str, api_key: str = "") -> None:
+    safe_detail = " ".join(str(detail).split())
+    if api_key:
+        safe_detail = safe_detail.replace(api_key, "[REDACTED]")
+    safe_detail = safe_detail[:500]
+    print(
+        f"[ArthaSaathi Gemini ERROR] model={model} reason={reason} detail={safe_detail}",
+        flush=True,
     )
 
 
-def _looks_like_expense_attempt(text: str) -> bool:
+def build_dashboard_snapshot() -> Dict[str, Any]:
+    budget_data = tool_budget_status()["data"]
+    safe_data = tool_safe_to_spend_today(budget_data)["data"]
+    cat_data = tool_category_summary()["data"]
+    savings_data = tool_savings_goal_status(budget_data)["data"]
+    recent = storage.list_expenses(month_key=budget_data["month_key"], limit=15)
+    gemini_status = get_gemini_status()
+    return {
+        "storage": {"mode": storage.storage_mode, "label": storage.storage_label, "is_persistent": storage.is_persistent},
+        "gemini_configured": gemini_status["configured"],
+        "gemini_status": gemini_status,
+        "budget": budget_data,
+        "safe_to_spend": safe_data,
+        "categories": cat_data["categories"],
+        "top_category": cat_data["top_category"],
+        "savings_goal": savings_data,
+        "recent_transactions": recent,
+        "last_expense": recent[0] if recent else None,
+        "alerts": build_proactive_alerts(budget_data, safe_data, cat_data, savings_data),
+        "approval_threshold": APPROVAL_THRESHOLD_RS,
+    }
+
+
+# ==============================================================================
+# Structured Intent & Gemini AI Brain (with Graceful Local Fallback)
+# ==============================================================================
+
+class AgentPlan(BaseModel):
+    primary_intent: str
+    secondary_intents: List[str] = Field(default_factory=list)
+    is_hypothetical: bool = False
+    amount: Optional[float] = None
+    category: Optional[str] = None
+    merchant: Optional[str] = None
+    description: Optional[str] = None
+    category_filter: Optional[str] = None
+    planned_tools: List[str] = Field(default_factory=list)
+    confidence: float = 0.85
+    plan_summary: str = ""
+    general_answer_tanglish: Optional[str] = None
+    engine: str = "local_fallback"
+    fallback_reason: Optional[str] = None
+    error_type: Optional[str] = None
+
+    @field_validator("primary_intent")
+    @classmethod
+    def validate_primary_intent(cls, v: str) -> str:
+        upper = v.strip().upper()
+        return upper if upper in ALLOWED_INTENTS else "UNKNOWN"
+
+    @field_validator("secondary_intents")
+    @classmethod
+    def validate_secondary_intents(cls, vals: List[str]) -> List[str]:
+        return [x.strip().upper() for x in vals if x.strip().upper() in ALLOWED_INTENTS]
+
+    @field_validator("category")
+    @classmethod
+    def validate_category(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return next((c for c in CATEGORIES if c.lower() == v.strip().lower()), "Other")
+
+    @field_validator("planned_tools")
+    @classmethod
+    def validate_tools(cls, vals: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for t in vals:
+            name = t.strip().rstrip("()")
+            if name in ALLOWED_TOOLS and name not in cleaned:
+                cleaned.append(name)
+        return cleaned
+
+
+GEMINI_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "primary_intent": {"type": "STRING", "enum": ["ADD_EXPENSE", "BUDGET_STATUS", "CATEGORY_SUMMARY", "SAVINGS_STATUS", "SAFE_TO_SPEND", "SIMULATE_EXPENSE", "DELETE_EXPENSE", "EDIT_EXPENSE", "SPENDING_INSIGHTS", "GENERAL_QUESTION", "UNKNOWN"]},
+        "secondary_intents": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "is_hypothetical": {"type": "BOOLEAN"},
+        "amount": {"type": "NUMBER", "nullable": True},
+        "category": {"type": "STRING", "enum": CATEGORIES, "nullable": True},
+        "merchant": {"type": "STRING", "nullable": True},
+        "description": {"type": "STRING", "nullable": True},
+        "category_filter": {"type": "STRING", "enum": CATEGORIES, "nullable": True},
+        "planned_tools": {"type": "ARRAY", "items": {"type": "STRING", "enum": sorted(list(ALLOWED_TOOLS))}},
+        "confidence": {"type": "NUMBER"},
+        "plan_summary": {"type": "STRING"},
+        "general_answer_tanglish": {"type": "STRING", "nullable": True},
+    },
+    "required": ["primary_intent", "secondary_intents", "is_hypothetical", "planned_tools", "confidence", "plan_summary"],
+}
+
+GEMINI_SYSTEM_PROMPT = """
+You are the NLU and multi-step planning brain for ArthaSaathi, an AI student budget assistant supporting English, Telugu, and Tanglish (including informal spelling variations).
+Return ONLY valid JSON matching the schema. Never invent financial numbers or database state.
+
+Rules:
+1. Actual past/present spend ("lunch ki 150", "Ninna friends tho bayatiki vella, 400 ayindi") -> primary_intent="ADD_EXPENSE", is_hypothetical=false, planned_tools=["budget_status", "add_expense", "safe_to_spend_today"].
+2. Hypothetical / What-if ("Movie ki 500 spend chesthe?", "phone 12000 konthe em avuthundi", "Movie ki 400 spend chesthe savings goal affect avuthundha?") -> primary_intent="SIMULATE_EXPENSE", is_hypothetical=true. For "phone 12000 konthe em avuthundi", return amount=12000, category="Shopping", secondary_intents=["SAVINGS_STATUS", "BUDGET_STATUS", "CATEGORY_SUMMARY"].
+3. Multi-part questions ("Ee nela savings goal complete avuthundha? Friends tho movie ki 400 kharchu cheyacha?") -> primary_intent="SIMULATE_EXPENSE", secondary_intents=["SAVINGS_STATUS", "BUDGET_STATUS", "CATEGORY_SUMMARY"], is_hypothetical=true, amount=400, category="Entertainment", planned_tools=["budget_status", "savings_goal_status", "category_summary", "simulate_expense"].
+4. Delete/Undo last ("last expense delete chey", "undo") -> primary_intent="DELETE_EXPENSE", planned_tools=["delete_last_expense", "budget_status", "safe_to_spend_today"].
+5. Edit last ("last expense 200 ga edit chey") -> primary_intent="EDIT_EXPENSE", amount=<new_amount>, planned_tools=["edit_last_expense", "budget_status", "safe_to_spend_today"].
+6. Status queries: BUDGET_STATUS, CATEGORY_SUMMARY, SAVINGS_STATUS, SAFE_TO_SPEND, SPENDING_INSIGHTS.
+7. Greetings/help -> GENERAL_QUESTION with friendly general_answer_tanglish. Unclear gibberish -> UNKNOWN.
+8. Keep negative or zero amounts as-is in `amount` so backend validation handles them safely.
+""".strip()
+
+
+def _normalize_gemini_plan(plan: AgentPlan, raw_message: str) -> AgentPlan:
+    if plan.is_hypothetical and plan.primary_intent == "ADD_EXPENSE":
+        plan.primary_intent = "SIMULATE_EXPENSE"
+
+    if plan.primary_intent in {"ADD_EXPENSE", "SIMULATE_EXPENSE", "EDIT_EXPENSE"}:
+        if plan.amount is not None and plan.amount <= 0:
+            plan.error_type = "negative" if plan.amount < 0 else "zero"
+            plan.primary_intent = "INVALID_AMOUNT"
+            plan.planned_tools = []
+            return plan
+        if plan.amount is not None and plan.amount > 1_000_000:
+            plan.error_type = "too_large"
+            plan.primary_intent = "INVALID_AMOUNT"
+            plan.planned_tools = []
+            return plan
+        if plan.amount is None:
+            plan.primary_intent = "UNKNOWN"
+            plan.planned_tools = []
+            return plan
+
+    if plan.primary_intent == "SIMULATE_EXPENSE":
+        plan.planned_tools = [t for t in plan.planned_tools if t != "add_expense"]
+        for req_tool in ("budget_status", "savings_goal_status", "category_summary", "simulate_expense"):
+            if req_tool not in plan.planned_tools:
+                plan.planned_tools.append(req_tool)
+        plan.category = plan.category or infer_category(raw_message.lower())
+
+    if plan.primary_intent == "ADD_EXPENSE":
+        plan.category = plan.category or infer_category(raw_message.lower())
+        plan.description = plan.description or plan.merchant or plan.category
+        if "add_expense" not in plan.planned_tools:
+            plan.planned_tools = ["budget_status", "add_expense", "safe_to_spend_today"]
+    return plan
+
+
+async def call_gemini_planner(message: str, context_summary: Dict[str, Any]) -> Tuple[Optional[AgentPlan], Optional[str]]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        _record_gemini_status("untested", current_gemini_model(), None)
+        return None, "missing_api_key"
+
+    model = current_gemini_model()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = {
+        "system_instruction": {"parts": [{"text": GEMINI_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": f"Context: budget={context_summary['monthly_budget']}, spent={context_summary['total_spent']}, remaining={context_summary['remaining_balance']}.\nUser message: {message}"}]}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json", "responseSchema": GEMINI_RESPONSE_SCHEMA},
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=GEMINI_TIMEOUT_SECONDS) as client:
+            resp = await client.post(url, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, json=body)
+    except httpx.TimeoutException as exc:
+        _record_gemini_status("fallback", model, "timeout")
+        _log_gemini_error(model, "timeout", repr(exc), api_key)
+        return None, "timeout"
+    except httpx.RequestError as exc:
+        _record_gemini_status("fallback", model, "network_error")
+        _log_gemini_error(model, "network_error", repr(exc), api_key)
+        return None, "network_error"
+
+    if resp.status_code == 429:
+        _record_gemini_status("fallback", model, "rate_limit")
+        _log_gemini_error(model, "rate_limit", f"HTTP 429: {resp.text}", api_key)
+        return None, "rate_limit"
+    if resp.status_code in (401, 403):
+        _record_gemini_status("fallback", model, "invalid_api_key")
+        _log_gemini_error(model, "invalid_api_key", f"HTTP {resp.status_code}: {resp.text}", api_key)
+        return None, "invalid_api_key"
+    if resp.status_code >= 400:
+        reason = f"http_{resp.status_code}"
+        _record_gemini_status("fallback", model, reason)
+        _log_gemini_error(model, reason, f"HTTP {resp.status_code}: {resp.text}", api_key)
+        return None, reason
+
+    try:
+        raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text).strip()
+        plan = AgentPlan(**json.loads(raw_text), engine="gemini_ai")
+        _record_gemini_status("active", model, None)
+        return _normalize_gemini_plan(plan, message), None
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError, ValidationError) as exc:
+        _record_gemini_status("fallback", model, "invalid_json")
+        _log_gemini_error(model, "invalid_json", f"{type(exc).__name__}: {exc}", api_key)
+        return None, "invalid_json"
+
+
+# ==============================================================================
+# Local Keyword & Regex Fallback Intent & Multi-Step Planner
+# ==============================================================================
+
+UNDO_PATTERNS = [r"\bundo\b", r"\bdelete\s+last\b", r"\blast\s+expense\s+delete\b", r"\bremove\s+last\b", r"\blast\s+di\s+delete\b", r"\bteesey\b", r"\bdelete\s+chey\b", r"\blast\s+entry\b.*\b(delete|remove|cancel)\b", r"\b(delete|remove|cancel)\b.*\blast\b"]
+EDIT_PATTERNS = [r"\b(edit|change|update|modify|marchu|marchandi)\b.*\b(last|recent|amount|expense)\b", r"\blast\s+(expense|entry|amount)\b.*\b(edit|change|update|marchu|ga)\b", r"\b(edit|marchu)\b\s+(last|to)\b"]
+SIMULATE_PATTERNS = [
+    r"\bchesthe\b", r"\bcheste\b", r"\bkonthe\b", r"\bkonte\b",
+    r"\bkonukkunte\b", r"\bkonalante\b", r"\bteeskunte\b", r"\bteesukunte\b",
+    r"\btheeskunte\b", r"\btheesukunte\b", r"\bkharchu\s+cheyacha\b",
+    r"\bspend\s+cheyacha\b", r"\bafford\s+cheyacha\b", r"\bwhat\s+if\b",
+    r"\bif\s+i\s+(spend|buy)\b", r"\bcan\s+i\s+(spend|afford|buy)\b",
+    r"\bem\s+avuthundh?i\b", r"\bem\s+avutundh?i\b", r"\bemavuth?undh?i\b",
+    r"\bem\s+jaruguthundh?i\b", r"\bela\s+untundh?i\b",
+    r"\baffect\s+avuthundh?a\b", r"\baffect\s+avtundh?a\b",
+    r"\bpetacha\b", r"\bpettacha\b", r"\bcheyacha\b", r"\bpedithe\b",
+    r"\bkarchupedithe\b", r"\bvelthe\b", r"\bpothe\b",
+]
+BUDGET_PATTERNS = [r"\bbudget\b", r"\bremaining\b", r"\bbalance\b", r"\bhow\s+much\s+left\b", r"\binka\s+entha\b", r"\bentha\s+migilindi\b", r"\bmigilindi\b", r"\btotal\s+spent\b", r"\bentha\s+spend\b"]
+SAFE_SPEND_PATTERNS = [r"\bsafe\s+to\s+spend\b", r"\btoday\b.*\b(spend|budget|limit|allowance)\b", r"\beroju\b.*\b(spend|kharchu|budget|entha)\b", r"\bdaily\s+(limit|budget|allowance|spend)\b", r"\bper\s+day\b"]
+CATEGORY_PATTERNS = [r"\bcategory\b", r"\bcategories\b", r"\bbreakdown\b", r"\bexpenses\s+entha\b", r"\bdeniki\s+entha\b", r"\bwhere\s+did\s+i\s+spend\b", r"\b(food|travel|entertainment|education|shopping|health)\s+expenses?\b"]
+SAVINGS_PATTERNS = [r"\bsavings?\b", r"\bgoal\b", r"\bsave\b"]
+INSIGHTS_PATTERNS = [r"\binsights?\b", r"\bpattern\b", r"\btrends?\b", r"\banalysis\b", r"\bhow\s+am\s+i\s+doing\b", r"\bela\s+spend\b"]
+GREETING_PATTERNS = [r"^(hi|hello|hey|namaste|hii+|sup|good\s+(morning|afternoon|evening))\b"]
+
+
+def infer_category(text_lower: str) -> str:
+    best_cat, best_score = "Other", 0
+    for cat, keywords in CATEGORY_KEYWORDS.items():
+        score = sum(1 for kw in keywords if re.search(rf"\b{re.escape(kw)}\b", text_lower))
+        if score > best_score:
+            best_score, best_cat = score, cat
+    return best_cat
+
+
+def extract_clean_note(raw_text: str, amount_str: str) -> str:
+    cleaned = raw_text.replace(amount_str, " ")
+    cleaned = re.sub(r"(?i)\b(rs\.?|inr|rupees?|ki|ku|kosam|ayindi|ayyindi|spent|spend|paid|for|on)\b", " ", cleaned)
+    cleaned = re.sub(r"[₹,/-]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,-:;")
+    return cleaned[:100] if cleaned else "Expense"
+
+
+def extract_amount(text: str) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+    """Extract monetary amount while avoiding false matches on item/label numbers."""
+    for pat in (r"(?:₹|rs\.?|inr)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)", r"(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(?:rs\.?|rupees?|inr|₹|/-)"):
+        matches = list(re.finditer(pat, text, re.IGNORECASE))
+        if matches:
+            m = matches[-1]
+            val = float(m.group(1).replace(",", ""))
+            return (val, m.group(0), "negative") if val < 0 else ((0.0, m.group(0), "zero") if val == 0 else (val, m.group(0), None))
+
+    for pat in (r"\b(?:ki|ku|kosam|for|to|of)\s+(-?\d+(?:,\d+)*(?:\.\d+)?)\b", r"\b(-?\d+(?:,\d+)*(?:\.\d+)?)\s+(?:ayindi|ayyindi|ga|spent|spend|paid|chesthe|cheste|konthe|konte|konukkunte|teeskunte|teesukunte|theeskunte|theesukunte|kharchu)\b"):
+        matches = list(re.finditer(pat, text, re.IGNORECASE))
+        if matches:
+            m = matches[-1]
+            val = float(m.group(1).replace(",", ""))
+            return (val, m.group(1), "negative") if val < 0 else ((0.0, m.group(1), "zero") if val == 0 else (val, m.group(1), None))
+
+    all_nums = list(re.finditer(r"(?<!\w)(-?\d+(?:,\d+)*(?:\.\d+)?)\b", text))
+    if all_nums:
+        m = all_nums[-1]
+        val = float(m.group(1).replace(",", ""))
+        return (val, m.group(0), "negative") if val < 0 else ((0.0, m.group(0), "zero") if val == 0 else (val, m.group(0), None))
+    return None, None, None
+
+
+def detect_intent_local(message: str, fallback_reason: Optional[str] = None) -> AgentPlan:
+    text = message.strip()
     lower = text.lower()
-    expense_words = [
-        "spent",
-        "spend",
-        "kharchu",
-        "paid",
-        "bought",
-        "cost",
-        "bill",
-        "add",
-    ]
-    if any(w in lower for w in expense_words):
-        return True
-    for keywords in CATEGORY_KEYWORDS.values():
-        if any(re.search(rf"\b{re.escape(kw)}\b", lower) for kw in keywords):
-            return True
-    return False
+    amount, token, amt_err = extract_amount(text)
+
+    if amt_err in {"negative", "zero"}:
+        return AgentPlan(primary_intent="INVALID_AMOUNT", amount=amount, error_type=amt_err, confidence=0.95, plan_summary="Reject non-positive amount.", engine="local_fallback", fallback_reason=fallback_reason)
+
+    if any(re.search(p, lower) for p in UNDO_PATTERNS):
+        return AgentPlan(primary_intent="DELETE_EXPENSE", planned_tools=["delete_last_expense", "budget_status", "safe_to_spend_today"], confidence=0.94, plan_summary="Delete last active expense and recalculate daily safe spend.", engine="local_fallback", fallback_reason=fallback_reason)
+
+    if any(re.search(p, lower) for p in EDIT_PATTERNS):
+        if amount is None:
+            return AgentPlan(primary_intent="UNKNOWN", confidence=0.6, plan_summary="Edit intent missing amount.", engine="local_fallback", fallback_reason=fallback_reason)
+        if amount > 1_000_000:
+            return AgentPlan(primary_intent="INVALID_AMOUNT", amount=amount, error_type="too_large", confidence=0.9, engine="local_fallback", fallback_reason=fallback_reason)
+        return AgentPlan(primary_intent="EDIT_EXPENSE", amount=round(amount, 2), planned_tools=["edit_last_expense", "budget_status", "safe_to_spend_today"], confidence=0.9, plan_summary=f"Update last expense to {format_currency(amount)}.", engine="local_fallback", fallback_reason=fallback_reason)
+
+    if any(re.search(p, lower) for p in SIMULATE_PATTERNS) and amount is not None:
+        if amount > 1_000_000:
+            return AgentPlan(primary_intent="INVALID_AMOUNT", amount=amount, error_type="too_large", confidence=0.9, engine="local_fallback", fallback_reason=fallback_reason)
+        cat = infer_category(lower)
+        sec = ["BUDGET_STATUS", "CATEGORY_SUMMARY"]
+        if any(re.search(p, lower) for p in SAVINGS_PATTERNS):
+            sec.insert(0, "SAVINGS_STATUS")
+        return AgentPlan(primary_intent="SIMULATE_EXPENSE", secondary_intents=sec, is_hypothetical=True, amount=round(amount, 2), category=cat, description=extract_clean_note(text, token or ""), planned_tools=["budget_status", "savings_goal_status", "category_summary", "simulate_expense"], confidence=0.92, plan_summary=f"Check budget, savings, and categories, then simulate {format_currency(amount)} ({cat}).", engine="local_fallback", fallback_reason=fallback_reason)
+
+    is_question = "?" in text or any(q in lower for q in ("entha", "how much", "ela", "undha", "avuthundha", "avuthunda", "status", "check"))
+
+    if any(re.search(p, lower) for p in INSIGHTS_PATTERNS) and amount is None:
+        return AgentPlan(primary_intent="SPENDING_INSIGHTS", planned_tools=["budget_status", "category_summary", "spending_insights"], confidence=0.88, plan_summary="Analyze monthly spending pace and patterns.", engine="local_fallback", fallback_reason=fallback_reason)
+    if any(re.search(p, lower) for p in SAFE_SPEND_PATTERNS) and amount is None:
+        return AgentPlan(primary_intent="SAFE_TO_SPEND", planned_tools=["budget_status", "safe_to_spend_today"], confidence=0.92, plan_summary="Compute daily safe spend.", engine="local_fallback", fallback_reason=fallback_reason)
+    if any(re.search(p, lower) for p in CATEGORY_PATTERNS) and (amount is None or is_question):
+        cf = infer_category(lower)
+        return AgentPlan(primary_intent="CATEGORY_SUMMARY", category_filter=cf if cf != "Other" else None, planned_tools=["category_summary"], confidence=0.90, plan_summary="Aggregate category totals.", engine="local_fallback", fallback_reason=fallback_reason)
+    if any(re.search(p, lower) for p in SAVINGS_PATTERNS) and (amount is None or is_question):
+        return AgentPlan(primary_intent="SAVINGS_STATUS", planned_tools=["budget_status", "savings_goal_status", "safe_to_spend_today"], confidence=0.90, plan_summary="Evaluate savings goal status.", engine="local_fallback", fallback_reason=fallback_reason)
+    if any(re.search(p, lower) for p in BUDGET_PATTERNS) and (amount is None or is_question):
+        return AgentPlan(primary_intent="BUDGET_STATUS", planned_tools=["budget_status", "safe_to_spend_today", "savings_goal_status"], confidence=0.90, plan_summary="Retrieve budget overview.", engine="local_fallback", fallback_reason=fallback_reason)
+
+    if amount is not None and token is not None:
+        if amount > 1_000_000:
+            return AgentPlan(primary_intent="INVALID_AMOUNT", amount=amount, error_type="too_large", confidence=0.9, engine="local_fallback", fallback_reason=fallback_reason)
+        cat = infer_category(lower)
+        return AgentPlan(primary_intent="ADD_EXPENSE", amount=round(amount, 2), category=cat, description=extract_clean_note(text, token), planned_tools=["budget_status", "add_expense", "safe_to_spend_today"], confidence=0.91, plan_summary=f"Record {format_currency(amount)} ({cat}) expense.", engine="local_fallback", fallback_reason=fallback_reason)
+
+    if any(re.search(p, lower) for p in GREETING_PATTERNS):
+        return AgentPlan(primary_intent="GENERAL_QUESTION", planned_tools=["budget_status"], confidence=0.88, plan_summary="Tanglish greeting.", engine="local_fallback", fallback_reason=fallback_reason)
+
+    return AgentPlan(primary_intent="UNKNOWN", confidence=0.4, plan_summary="Clarify request safely.", engine="local_fallback", fallback_reason=fallback_reason)
 
 
-# ---------------------------------------------------------------------------
-# Request / Response Models
-# ---------------------------------------------------------------------------
+# ==============================================================================
+# Multi-Step Agent Orchestrator (Phase 2)
+# ==============================================================================
+
+def _execute_simulation(plan: AgentPlan, budget_data: Dict[str, Any], timeline: ExecutionTimeline) -> Tuple[str, Optional[Dict[str, Any]]]:
+    amount = float(plan.amount or 0)
+    category = plan.category or "Other"
+    safe_res = tool_safe_to_spend_today(budget_data)
+    timeline.add_event("Calling safe_to_spend_today()", "Measured daily spending baseline.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+    sav_res = tool_savings_goal_status(budget_data)
+    timeline.add_event("Calling savings_goal_status()", "Checked current savings goal buffer.", tool_name="savings_goal_status()", result_summary=sav_res["summary"], duration_ms=sav_res["duration_ms"])
+    cat_res = tool_category_summary()
+    timeline.add_event("Calling category_summary()", "Loaded category totals to evaluate category impact.", tool_name="category_summary()", result_summary=cat_res["summary"], duration_ms=cat_res["duration_ms"])
+
+    sim_res = tool_simulate_expense(amount, category, budget_data, safe_res["data"], cat_res["data"], sav_res["data"])
+    if not sim_res["ok"]:
+        timeline.add_event("Running expense simulation", "Simulation validation failed.", status="failed", tool_name="simulate_expense()", result_summary=sim_res["summary"], duration_ms=sim_res["duration_ms"])
+        return sim_res.get("error", "Simulation run cheyalekapoyanu."), None
+
+    s = sim_res["data"]
+    timeline.add_event("Running expense simulation", f"Simulated {format_currency(amount)} in {category} without DB writes.", tool_name="simulate_expense()", result_summary=sim_res["summary"], duration_ms=sim_res["duration_ms"])
+    timeline.add_event("Validating the result", "Verified zero DB mutations and exact budget/savings delta.", result_summary=f"Verdict: {s['verdict_label']}", duration_ms=0.2)
+    timeline.add_event("Completed successfully", "Multi-step simulation ready.", result_summary="What-if mode (no expense added)", duration_ms=0.1)
+
+    goal_line = f"Ippudu mee {format_currency(s['savings_goal_target'])} savings goal {s['current_goal_progress_pct']}% covered undi."
+    if "SAVINGS_STATUS" in plan.secondary_intents or s["simulated_surplus_over_goal"] < 0:
+        if s["simulated_surplus_over_goal"] >= 0:
+            goal_line += f" Ee {format_currency(amount)} spend chesina goal 100% safe ga complete avuthundi (extra buffer: {format_currency(s['simulated_surplus_over_goal'])})."
+        else:
+            goal_line += f" Kani ee {format_currency(amount)} kharchu chesthe goal ki {format_currency(abs(s['simulated_surplus_over_goal']))} shortfall vasthundi."
+
+    reply = (
+        f"What-If Analysis ({category} • {format_currency(amount)}): "
+        f"Remaining balance {format_currency(s['current_remaining'])} nundi {format_currency(s['simulated_remaining'])} ki tagguthundi, "
+        f"daily allowance {format_currency(s['current_daily_allowance'])} -> {format_currency(s['simulated_daily_allowance'])}/day. "
+        f"{goal_line} 👉 Verdict: {s['impact_summary']} (Note: Idi simulation matrame — database lo add cheyaledu)."
+    )
+    return reply, s
+
+
+def _execute_add_expense(plan: AgentPlan, budget_data: Dict[str, Any], timeline: ExecutionTimeline, client_request_id: Optional[str]) -> Tuple[str, Optional[Dict[str, Any]]]:
+    amount = float(plan.amount or 0)
+    category = plan.category or "Other"
+    note = (plan.description or plan.merchant or category).strip()
+    remaining = float(budget_data["remaining_balance"])
+
+    add_res = tool_add_expense(amount=amount, category=category, note=note, merchant=plan.merchant, client_request_id=client_request_id)
+    if not add_res.get("ok"):
+        timeline.add_event("Calling add_expense()", "Validated expense insertion failed.", status="failed", tool_name="add_expense()", result_summary=add_res["summary"], duration_ms=add_res["duration_ms"])
+        return f"Hold on! {add_res.get('error', 'Expense add cheyalekapoyanu.')}", None
+
+    if add_res.get("requires_approval"):
+        apr = add_res["approval_request"]
+        timeline.add_event("Calling add_expense()", "Approval threshold triggered (> ₹300 or > remaining budget); paused insert.", tool_name="add_expense()", result_summary=add_res["summary"], duration_ms=add_res["duration_ms"])
+        timeline.add_event("Waiting for user approval", "Database untouched. Awaiting Approval Card confirmation.", status="waiting_approval", result_summary=f"Pending {format_currency(amount)} ({category}) | Projected remaining: {format_currency(apr['projected_remaining'])}", duration_ms=0.2)
+        reply = (
+            f"Careful! '{note}' ({category}) ki {format_currency(amount)} spend chesthe mee remaining balance ({format_currency(remaining)}) exceed avuthundi. Kindha Approval Card lo warning check chesi CONFIRM cheyandi."
+            if apr["exceeds_budget"]
+            else f"Approval kavali! '{note}' ({category}) kosam {format_currency(amount)} — idi {format_currency(APPROVAL_THRESHOLD_RS)} kanna ekkuva. Kindha Approval Card lo APPROVE click cheyandi."
+        )
+        return reply, apr
+
+    tx = add_res["transaction"]
+    timeline.add_event("Calling add_expense()", f"Inserted {format_currency(tx['amount'])} in {tx['category']}.", tool_name="add_expense()", result_summary=add_res["summary"], duration_ms=add_res["duration_ms"])
+    upd = tool_budget_status()
+    safe_res = tool_safe_to_spend_today(upd["data"])
+    timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily safe spend.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+    timeline.add_event("Updating database", f"Committed TX #{tx['id']} to {storage.storage_mode}.", result_summary=upd["summary"], duration_ms=0.2)
+    timeline.add_event("Completed successfully", "Dashboard synchronized.", result_summary="Saved", duration_ms=0.1)
+    return f"Done! '{tx['note']}' ki {format_currency(tx['amount'])} ({tx['category']}) add chesanu ✅. Inka {format_currency(upd['data']['remaining_balance'])} balance undi — eroju safe-to-spend {format_currency(safe_res['data']['daily_allowance'])}/day.", None
+
+
+async def process_user_message(message: str, client_request_id: Optional[str] = None) -> Dict[str, Any]:
+    if client_request_id:
+        cached = storage.get_cached_request(client_request_id)
+        if cached:
+            return cached
+
+    timeline = ExecutionTimeline()
+    t_step = time.perf_counter()
+    clean_msg = " ".join(message.strip().split())
+    timeline.add_event("Understanding user message", f"Normalized input ({len(clean_msg)} chars).", result_summary=f"Input: \"{clean_msg[:60]}{'...' if len(clean_msg) > 60 else ''}\"", duration_ms=(time.perf_counter() - t_step) * 1000.0)
+
+    budget_res = tool_budget_status()
+    timeline.add_event("Retrieving financial context", "Fetched monthly budget, spent, and remaining balance.", tool_name="budget_status()", result_summary=budget_res["summary"], duration_ms=budget_res["duration_ms"])
+
+    t_step = time.perf_counter()
+    plan, fb_reason = await call_gemini_planner(clean_msg, budget_res["data"])
+    if plan is not None:
+        intent_summary = f"Intent: {plan.primary_intent}" + (f" + {', '.join(plan.secondary_intents)}" if plan.secondary_intents else "") + f" ({int(plan.confidence * 100)}%)"
+        timeline.add_event("Detecting intent (Gemini AI)", "Generated structured JSON intent & plan via Gemini API.", tool_name="gemini_structured_planner", result_summary=intent_summary, duration_ms=(time.perf_counter() - t_step) * 1000.0)
+    else:
+        plan = detect_intent_local(clean_msg, fallback_reason=fb_reason)
+        intent_summary = f"Intent: {plan.primary_intent}" + (f" + {', '.join(plan.secondary_intents)}" if plan.secondary_intents else "") + f" ({int(plan.confidence * 100)}%)"
+        timeline.add_event("Detecting intent (Local Fallback)", f"Gemini unavailable ({fb_reason or 'local'}); switched to local Tanglish NLP.", tool_name="detect_intent_local", result_summary=intent_summary, duration_ms=(time.perf_counter() - t_step) * 1000.0)
+
+    timeline.add_event("Creating execution plan", plan.plan_summary or f"Plan for {plan.primary_intent}.", result_summary=f"Hypothetical: {plan.is_hypothetical} | Steps: {len(plan.planned_tools)}", duration_ms=0.2)
+    if plan.planned_tools:
+        timeline.add_event("Selecting tools", "Validated backend tool allowlist.", result_summary="Tools: " + ", ".join(f"{t}()" for t in plan.planned_tools), duration_ms=0.1)
+
+    approval_request: Optional[Dict[str, Any]] = None
+    simulation_result: Optional[Dict[str, Any]] = None
+    intent = plan.primary_intent
+    reply = ""
+
+    if intent == "INVALID_AMOUNT":
+        err_msgs = {
+            "negative": "Ayyo! Negative amount enter cheyaleru 😅. Positive expense amount ivvandi (example: 'lunch ki 150').",
+            "zero": "₹0 expense add cheyadam avasaram ledu! Correct amount tho try cheyandi (example: 'chai ki 20').",
+        }
+        reply = err_msgs.get(plan.error_type or "", "Ee amount student monthly budget ki chala ekkuva ga undi. Valid amount enter cheyandi.")
+        timeline.add_event("Validating the result", "Rejected invalid numeric input.", status="failed", result_summary="No database changes made", duration_ms=0.2)
+
+    elif intent == "SIMULATE_EXPENSE":
+        reply, simulation_result = _execute_simulation(plan, budget_res["data"], timeline)
+
+    elif intent == "ADD_EXPENSE":
+        reply, approval_request = _execute_add_expense(plan, budget_res["data"], timeline, client_request_id)
+
+    elif intent == "DELETE_EXPENSE":
+        del_res = tool_delete_last_expense()
+        if not del_res["ok"]:
+            timeline.add_event("Calling delete_last_expense()", "Checked active transactions.", status="failed", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
+            reply = "Ee month lo delete cheyadaniki active expenses emi levu!"
+        else:
+            d = del_res["deleted"]
+            timeline.add_event("Calling delete_last_expense()", f"Removed TX #{d['id']}.", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
+            upd = tool_budget_status()
+            safe_res = tool_safe_to_spend_today(upd["data"])
+            timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+            timeline.add_event("Completed successfully", "Last expense undone.", result_summary="Undo complete", duration_ms=0.1)
+            reply = f"Undone! Last expense '{d['note']}' ({format_currency(d['amount'])} - {d['category']}) delete chesanu 🗑️. Updated balance: {format_currency(upd['data']['remaining_balance'])}."
+
+    elif intent == "EDIT_EXPENSE":
+        edit_res = tool_edit_last_expense(float(plan.amount or 0))
+        if not edit_res["ok"]:
+            timeline.add_event("Calling edit_last_expense()", "Edit validation failed.", status="failed", tool_name="edit_last_expense()", result_summary=edit_res["summary"], duration_ms=edit_res["duration_ms"])
+            reply = edit_res.get("error", "Expense edit cheyalekapoyanu.")
+        elif edit_res.get("requires_approval"):
+            approval_request = edit_res["approval_request"]
+            timeline.add_event("Calling edit_last_expense()", "Edit exceeds threshold; paused update.", tool_name="edit_last_expense()", result_summary=edit_res["summary"], duration_ms=edit_res["duration_ms"])
+            timeline.add_event("Waiting for user approval", "Approval Card shown before edit.", status="waiting_approval", result_summary=f"Pending edit to {format_currency(float(plan.amount or 0))}", duration_ms=0.2)
+            reply = f"Approval kavali! Last expense ni {format_currency(float(plan.amount or 0))} ki marchadaniki kindha Approval Card lo confirm cheyandi."
+        else:
+            ed = edit_res["edited"]
+            timeline.add_event("Calling edit_last_expense()", f"Updated TX #{ed['id']}.", tool_name="edit_last_expense()", result_summary=edit_res["summary"], duration_ms=edit_res["duration_ms"])
+            upd = tool_budget_status()
+            safe_res = tool_safe_to_spend_today(upd["data"])
+            timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+            timeline.add_event("Completed successfully", "Transaction updated.", result_summary=upd["summary"], duration_ms=0.1)
+            reply = f"Updated! '{ed['note']}' amount ni {format_currency(ed['old_amount'])} nundi {format_currency(ed['amount'])} ki edit chesanu ✏️. New balance: {format_currency(upd['data']['remaining_balance'])}."
+
+    elif intent == "BUDGET_STATUS":
+        safe_res = tool_safe_to_spend_today(budget_res["data"])
+        timeline.add_event("Calling safe_to_spend_today()", "Computed daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+        sav_res = tool_savings_goal_status(budget_res["data"])
+        timeline.add_event("Calling savings_goal_status()", "Checked savings goal buffer.", tool_name="savings_goal_status()", result_summary=sav_res["summary"], duration_ms=sav_res["duration_ms"])
+        timeline.add_event("Completed successfully", "Budget overview ready.", result_summary="Verified", duration_ms=0.1)
+        b, s = budget_res["data"], safe_res["data"]
+        reply = f"Mee {b['month_label']} budget ({format_currency(b['monthly_budget'])}) lo {format_currency(b['total_spent'])} ({b['utilization_pct']}%) spend chesaru. Inka {format_currency(b['remaining_balance'])} balance undi! Eroju daily allowance {format_currency(s['daily_allowance'])}/day (savings safe limit <= {format_currency(s['recommended_daily_spend'])}/day)."
+
+    elif intent == "SAFE_TO_SPEND":
+        safe_res = tool_safe_to_spend_today(budget_res["data"])
+        timeline.add_event("Calling safe_to_spend_today()", "Computed remaining days and daily guidance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+        timeline.add_event("Completed successfully", "Safe-to-spend ready.", result_summary=f"<= {format_currency(safe_res['data']['recommended_daily_spend'])}/day", duration_ms=0.1)
+        s = safe_res["data"]
+        reply = f"Ee month lo inka {s['remaining_days']} days unnayi. Mee daily allowance {format_currency(s['daily_allowance'])}/day, kani savings goal safe ga undali ante eroju {format_currency(s['recommended_daily_spend'])} lopu spend cheyadam best!"
+
+    elif intent == "CATEGORY_SUMMARY":
+        cat_res = tool_category_summary()
+        timeline.add_event("Calling category_summary()", "Aggregated category totals.", tool_name="category_summary()", result_summary=cat_res["summary"], duration_ms=cat_res["duration_ms"])
+        timeline.add_event("Completed successfully", "Category summary ready.", result_summary=f"{len(cat_res['data']['categories'])} active", duration_ms=0.1)
+        cats = cat_res["data"]["categories"]
+        if not cats:
+            reply = "Ee month lo inka okka expense kuda add avvaledu! 'lunch ki 150' ani try cheyandi."
+        elif plan.category_filter:
+            m = next((c for c in cats if c["category"] == plan.category_filter), None)
+            reply = f"{plan.category_filter} lo ee month {format_currency(m['amount'])} ({m['count']} tx, {m['pct_of_spent']}%) spend chesaru." if m else f"{plan.category_filter} category lo ee month expenses emi levu!"
+        else:
+            reply = "Ee month category breakdown: " + ", ".join(f"{c['category']}: {format_currency(c['amount'])} ({c['pct_of_spent']}%)" for c in cats[:4]) + "."
+
+    elif intent == "SAVINGS_STATUS":
+        sav_res = tool_savings_goal_status(budget_res["data"])
+        timeline.add_event("Calling savings_goal_status()", "Checked target coverage.", tool_name="savings_goal_status()", result_summary=sav_res["summary"], duration_ms=sav_res["duration_ms"])
+        safe_res = tool_safe_to_spend_today(budget_res["data"])
+        timeline.add_event("Calling safe_to_spend_today()", "Computed daily limit for goal protection.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+        timeline.add_event("Completed successfully", "Savings status ready.", result_summary=f"{sav_res['data']['progress_pct']}%", duration_ms=0.1)
+        g, s = sav_res["data"], safe_res["data"]
+        if g["status"] == "on_track":
+            reply = f"Super! Mee '{g['name']}' target {format_currency(g['target_amount'])} cover cheyadaniki {format_currency(g['remaining_balance'])} undi (Extra buffer: {format_currency(g['surplus_over_goal'])}). Roju {format_currency(s['recommended_daily_spend'])} lopu spend chesthe goal easy ga complete avuthundi!"
+        elif g["status"] == "at_risk":
+            reply = f"Mee '{g['name']}' target {format_currency(g['target_amount'])}, kani remaining balance {format_currency(g['remaining_balance'])} matrame undi ({g['progress_pct']}%). Extra expenses tagginchali."
+        else:
+            reply = f"Alert! Budget already exhausted ayindi kabatti ee month {format_currency(g['target_amount'])} savings goal reach avvadam kashtam."
+
+    elif intent == "SPENDING_INSIGHTS":
+        cat_res = tool_category_summary()
+        timeline.add_event("Calling category_summary()", "Loaded category breakdown.", tool_name="category_summary()", result_summary=cat_res["summary"], duration_ms=cat_res["duration_ms"])
+        ins_res = tool_spending_insights()
+        timeline.add_event("Calling spending_insights()", "Computed burn rate and largest expense.", tool_name="spending_insights()", result_summary=ins_res["summary"], duration_ms=ins_res["duration_ms"])
+        timeline.add_event("Completed successfully", "Insights ready.", result_summary="Verified", duration_ms=0.1)
+        ins = ins_res["data"]
+        if ins["transaction_count"] == 0:
+            reply = "Ee month lo inka transactions emi levu — expenses add chesaka insights chupisthanu!"
+        else:
+            top_c, hi = ins["top_category"], ins["highest_expense"]
+            reply = f"Ee month {ins['transaction_count']} transactions lo {format_currency(ins['total_spent'])} spend chesaru (Avg {format_currency(ins['average_daily_spend'])}/day). " + (f"Top: {top_c['category']} ({format_currency(top_c['amount'])}). " if top_c else "") + (f"Highest tx: '{hi['note']}' ({format_currency(hi['amount'])})." if hi else "")
+
+    elif intent == "GENERAL_QUESTION":
+        timeline.add_event("Completed successfully", "Responded in friendly Tanglish.", result_summary="General response", duration_ms=0.1)
+        reply = plan.general_answer_tanglish or f"Namaste! Nenu ArthaSaathi 😊. Ippudu mee balance {format_currency(budget_res['data']['remaining_balance'])} undi. Try: 'lunch ki 150', 'Movie ki 500 spend chesthe?', or 'Ee nela savings goal complete avuthundha?'."
+
+    else:
+        timeline.add_event("Validating the result", "No financial command matched safely.", result_summary="No DB changes", duration_ms=0.1)
+        reply = "Idi nenu clear ga ardham chesukolekapoyanu 🤔 (so accidental ga emi add cheyaledu!). Try: 'lunch ki 150', 'Movie ki 500 spend chesthe?', 'na budget lo inka entha undhi', or 'last expense delete chey'."
+
+    dashboard = build_dashboard_snapshot()
+    active_alerts = dashboard.get("alerts", [])
+    fresh_keys = set(storage.mark_alerts_seen([a["key"] for a in active_alerts]))
+    payload: Dict[str, Any] = {
+        "reply": reply,
+        "intent": intent,
+        "secondary_intents": plan.secondary_intents,
+        "engine": plan.engine,
+        "fallback_reason": plan.fallback_reason,
+        "plan_summary": plan.plan_summary,
+        "execution_events": timeline.events,
+        "total_duration_ms": timeline.total_duration_ms(),
+        "approval_request": approval_request,
+        "simulation": simulation_result,
+        "proactive_alerts": [a for a in active_alerts if a["key"] in fresh_keys],
+        "dashboard": dashboard,
+    }
+    if client_request_id:
+        storage.save_cached_request(client_request_id, payload)
+    return payload
+
+
+def process_approval_decision(approval_id: str, decision: str, confirm_over_budget: bool = False) -> Dict[str, Any]:
+    timeline = ExecutionTimeline()
+    t0 = time.perf_counter()
+    approval = storage.get_approval(approval_id)
+    if not approval:
+        raise HTTPException(status_code=404, detail="Approval request not found.")
+
+    timeline.add_event("Validating approval request", f"Checked approval {approval_id} state.", tool_name="get_approval()", result_summary=f"Status: {approval['status']}", duration_ms=(time.perf_counter() - t0) * 1000.0)
+    if approval["status"] == "expired":
+        raise HTTPException(status_code=410, detail="Ee approval request expire ayindi (10 min limit). Please malli enter cheyandi.")
+    if approval["status"] != "pending":
+        raise HTTPException(status_code=409, detail=f"Ee approval request already '{approval['status']}' ayindi. Duplicate execution blocked.")
+
+    decision_clean = decision.lower().strip()
+    if decision_clean == "cancel":
+        storage.update_approval_status(approval_id, "cancelled")
+        storage.log_audit("APPROVAL_CANCELLED", approval.get("target_expense_id"), f"Cancelled {approval['category']} {approval['amount']}")
+        timeline.add_event("Cancelling transaction", "User rejected pending action. Database unchanged.", result_summary=f"Cancelled {format_currency(approval['amount'])}", duration_ms=0.2)
+        timeline.add_event("Completed successfully", "Approval closed.", result_summary="No changes applied", duration_ms=0.1)
+        return {"status": "cancelled", "reply": f"Okay, cancel chesanu! '{approval['note']}' ({format_currency(approval['amount'])}) apply cheyaledu 👍.", "execution_events": timeline.events, "total_duration_ms": timeline.total_duration_ms(), "dashboard": build_dashboard_snapshot()}
+
+    if decision_clean != "approve":
+        raise HTTPException(status_code=400, detail="Decision must be 'approve' or 'cancel'.")
+
+    current_remaining = float(tool_budget_status()["data"]["remaining_balance"])
+    action_type = approval.get("action_type", "add")
+
+    if action_type == "edit":
+        last_tx = storage.get_last_expense(current_month_key())
+        old_amt = float(last_tx["amount"]) if last_tx else 0.0
+        if (approval["exceeds_budget"] or (float(approval["amount"]) - old_amt) > current_remaining) and not confirm_over_budget:
+            raise HTTPException(status_code=400, detail="Over-budget edit requires explicit over-budget confirmation.")
+        res = tool_edit_last_expense(float(approval["amount"]), approval.get("target_expense_id"), bypass_approval_check=True)
+        if not res.get("ok"):
+            raise HTTPException(status_code=409, detail=res.get("error", "Failed to edit expense."))
+        storage.update_approval_status(approval_id, "approved")
+        tx = res["edited"]
+        timeline.add_event("Calling edit_last_expense()", f"Approved & updated TX #{tx['id']}.", tool_name="edit_last_expense()", result_summary=res["summary"], duration_ms=res["duration_ms"])
+        reply_prefix = f"Approved & Updated! TX #{tx['id']} now {format_currency(tx['amount'])} ✅."
+    else:
+        if (approval["exceeds_budget"] or float(approval["amount"]) > current_remaining) and not confirm_over_budget:
+            raise HTTPException(status_code=400, detail="Over-budget expense requires explicit over-budget confirmation.")
+        res = tool_add_expense(float(approval["amount"]), str(approval["category"]), str(approval["note"]), bypass_approval_check=True)
+        if not res.get("ok"):
+            raise HTTPException(status_code=409, detail=res.get("error", "Failed to add expense."))
+        storage.update_approval_status(approval_id, "approved")
+        tx = res["transaction"]
+        timeline.add_event("Calling add_expense()", f"Approved & inserted {format_currency(tx['amount'])}.", tool_name="add_expense()", result_summary=res["summary"], duration_ms=res["duration_ms"])
+        reply_prefix = f"Approved & Saved! '{tx['note']}' ki {format_currency(tx['amount'])} ({tx['category']}) add ayindi ✅."
+
+    upd = tool_budget_status()
+    safe_res = tool_safe_to_spend_today(upd["data"])
+    timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+    timeline.add_event("Updating database", f"Committed TX #{tx['id']} and closed approval.", result_summary=upd["summary"], duration_ms=0.2)
+    timeline.add_event("Completed successfully", "Dashboard synchronized.", result_summary="Approved & saved", duration_ms=0.1)
+
+    dashboard = build_dashboard_snapshot()
+    active_alerts = dashboard.get("alerts", [])
+    fresh_keys = set(storage.mark_alerts_seen([a["key"] for a in active_alerts]))
+    return {
+        "status": "approved",
+        "transaction": tx,
+        "reply": f"{reply_prefix} Remaining balance: {format_currency(upd['data']['remaining_balance'])} | Safe-to-spend today: {format_currency(safe_res['data']['daily_allowance'])}/day.",
+        "execution_events": timeline.events,
+        "total_duration_ms": timeline.total_duration_ms(),
+        "proactive_alerts": [a for a in active_alerts if a["key"] in fresh_keys],
+        "dashboard": dashboard,
+    }
+
+
+# ==============================================================================
+# FastAPI App & Routes
+# ==============================================================================
+
+app = FastAPI(title="ArthaSaathi AI Budget Assistant", version="2.0.0-phase2")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"])
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., min_length=1, max_length=500)
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
+
+    @field_validator("message")
+    @classmethod
+    def must_not_be_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("Message cannot be empty.")
+        return v.strip()
 
 
-class ConfirmExpenseRequest(BaseModel):
-    action: str  # "confirm" or "cancel"
-    amount: float
-    category: str
-    note: str
+class ApprovalDecisionRequest(BaseModel):
+    decision: str = Field(..., pattern="^(approve|cancel)$")
+    confirm_over_budget: bool = False
 
 
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
+class DirectExpenseRequest(BaseModel):
+    amount: float = Field(..., gt=0, le=1_000_000)
+    category: str = Field(default="Other", max_length=40)
+    note: str = Field(default="Expense", min_length=1, max_length=120)
+
+
+@app.exception_handler(Exception)
+async def safe_global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    if isinstance(exc, HTTPException):
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return JSONResponse(status_code=500, content={"detail": "Unexpected server error occurred. Please try again safely."})
 
 
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request=request, name="index.html")
+async def home(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request=request, name="index.html", context={"initial_dashboard": build_dashboard_snapshot()})
+
+
+@app.get("/api/health")
+async def health() -> Dict[str, Any]:
+    gs = get_gemini_status()
+    return {
+        "status": "ok",
+        "phase": 2,
+        "storage_mode": storage.storage_mode,
+        "is_persistent": storage.is_persistent,
+        "gemini_configured": gs["configured"],
+        "gemini_status": gs,
+    }
 
 
 @app.get("/api/dashboard")
-async def api_dashboard() -> Dict[str, Any]:
-    return get_dashboard_snapshot()
+async def get_dashboard() -> Dict[str, Any]:
+    return {"dashboard": build_dashboard_snapshot()}
 
 
 @app.post("/api/chat")
-async def api_chat(payload: ChatRequest) -> Dict[str, Any]:
-    text = payload.message.strip()
-    if not text:
-        return {
-            "type": "clarification",
-            "reply": "Please type an expense (e.g., 'Spent 120 on lunch') or ask a budget question.",
-            "agent_result": {
-                "status": "awaiting_input",
-                "suggestion": "Try: 'Spent 120 on lunch' or 'Ee month food ki entha kharchu chesa?'",
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
+async def chat_endpoint(payload: ChatRequest) -> Dict[str, Any]:
+    return await process_user_message(message=payload.message, client_request_id=payload.client_request_id)
 
-    # 1. Safety guardrail: No stocks, loans, or investments
-    if _is_restricted_finance(text):
-        return {
-            "type": "message",
-            "reply": (
-                "I'm ArthaSaathi, your personal budget and expense coach. "
-                "I cannot recommend stocks, loans, or investments, but I can help you track expenses, "
-                "check category budgets, and monitor your savings goal!"
-            ),
-            "agent_result": {
-                "status": "restricted_topic",
-                "suggestion": "Ask about your Food, Travel, Shopping, Others budget or Savings goal.",
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
 
-    # 2. Undo last expense
-    if _is_undo(text):
-        removed = undo_last_expense()
-        if not removed:
-            return {
-                "type": "message",
-                "reply": "There are no expenses to undo right now.",
-                "agent_result": {
-                    "action": "undo",
-                    "status": "no_expenses",
-                    "suggestion": "Add an expense first to track your spending.",
-                },
-                "dashboard": get_dashboard_snapshot(),
-            }
+@app.post("/api/approvals/{approval_id}/decision")
+async def approval_decision_endpoint(approval_id: str, payload: ApprovalDecisionRequest) -> Dict[str, Any]:
+    return process_approval_decision(approval_id=approval_id, decision=payload.decision, confirm_over_budget=payload.confirm_over_budget)
 
-        cat = removed["category"]
-        amt = _format_num(removed["amount"])
-        status = budget_status(cat)
-        return {
-            "type": "message",
-            "reply": (
-                f"Removed your last expense: ₹{amt} for {cat} ({removed['note']}). "
-                f"{cat} is now at ₹{status['spent']} / ₹{status['budget']} ({status['budget_status']})."
-            ),
-            "agent_result": {
-                "action": "undo",
-                "removed_expense": amt,
-                "category": cat,
-                "budget_status": status["budget_status"],
-                "alert": status["alert"],
-                "suggestion": _build_suggestion(cat, status["alert"]),
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
 
-    # 3. Greeting
-    if text.lower() in {"hi", "hello", "hey", "namaste", "help"}:
-        return {
-            "type": "message",
-            "reply": (
-                "Namaste Student! I'm ArthaSaathi, your Personal Budget & Expense Coach. "
-                "Tell me what you spent (like 'Spent 120 on lunch' or '50 bus'), "
-                "ask 'Ee month food ki entha kharchu chesa?', or say 'undo' to remove the last expense."
-            ),
-            "agent_result": {
-                "status": "ready",
-                "suggestion": "Try: 'Spent 120 on lunch'",
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
-
-    amount = _extract_amount(text)
-    lower = text.lower()
-
-    # 4. Spending / Budget / Savings questions (when no expense amount is being logged)
-    if _is_question(text) and amount is None:
-        if any(w in lower for w in ["saving", "savings", "save", "goal"]):
-            sav = savings_progress()
-            return {
-                "type": "message",
-                "reply": (
-                    f"Savings Goal Progress: You have saved ₹{sav['already_saved']} out of "
-                    f"₹{sav['savings_goal']} ({sav['percentage']}%). "
-                    f"Only ₹{sav['remaining_to_save']} more to reach your goal!"
-                ),
-                "agent_result": {
-                    "tool": "savings_progress",
-                    **sav,
-                    "suggestion": "Keep small daily expenses in check to hit your ₹500 goal!",
-                },
-                "dashboard": get_dashboard_snapshot(),
-            }
-
-        detected_cat = _detect_category(text)
-        # Check if user explicitly mentioned "others" or a known category
-        if detected_cat != "Others" or "other" in lower:
-            summary = spending_summary(detected_cat)
-            return {
-                "type": "message",
-                "reply": (
-                    f"This month, you spent ₹{summary['total_spent']} on {detected_cat} "
-                    f"out of your ₹{summary['budget']} budget ({summary['percentage']}% used). "
-                    f"Remaining {detected_cat} budget: ₹{summary['remaining']}."
-                ),
-                "agent_result": {
-                    "tool": "spending_summary",
-                    "category": detected_cat,
-                    "spent": summary["total_spent"],
-                    "budget_status": f"{summary['percentage']}% used",
-                    "alert": summary["alert"],
-                    "suggestion": _build_suggestion(detected_cat, summary["alert"]),
-                },
-                "dashboard": get_dashboard_snapshot(),
-            }
-
-        # Overall spending summary
-        summary = spending_summary(None)
-        return {
-            "type": "message",
-            "reply": (
-                f"Total spent this month: ₹{summary['total_spent']} out of ₹{summary['budget']} "
-                f"({summary['percentage']}% used). Remaining monthly budget: ₹{summary['remaining']}."
-            ),
-            "agent_result": {
-                "tool": "spending_summary",
-                "category": "Overall",
-                "spent": summary["total_spent"],
-                "budget_status": f"{summary['percentage']}% used",
-                "alert": summary["alert"],
-                "suggestion": _build_suggestion("Overall", summary["alert"]),
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
-
-    # 5. Expense detection -> requires user approval card before adding
-    if amount is not None:
-        category = _detect_category(text)
-        note = _build_note(text, category)
-        amt_display = _format_num(amount)
-        return {
-            "type": "approval_required",
-            "reply": f"Please confirm adding ₹{amt_display} to {category} ({note}).",
-            "pending_expense": {
-                "amount": amt_display,
-                "category": category,
-                "note": note,
-            },
-            "agent_result": {
-                "expense": amt_display,
-                "category": category,
-                "note": note,
-                "status": "awaiting_confirmation",
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
-
-    # 6. Missing amount on expense-like input or unclear input
-    if _looks_like_expense_attempt(text):
-        category = _detect_category(text)
-        return {
-            "type": "clarification",
-            "reply": (
-                f"I noticed {category} in your message, but the amount is missing. "
-                f"How much did you spend? (For example: 'Spent 120 on lunch')"
-            ),
-            "agent_result": {
-                "status": "missing_amount",
-                "detected_category": category,
-                "suggestion": "Reply with the amount, e.g. '120 lunch'.",
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
-
+@app.post("/api/expenses/undo")
+async def undo_last_expense_endpoint() -> Dict[str, Any]:
+    timeline = ExecutionTimeline()
+    timeline.add_event("Triggering undo action", "User clicked Undo Last Expense.", result_summary="Intent: DELETE_EXPENSE", duration_ms=0.1)
+    del_res = tool_delete_last_expense()
+    if not del_res["ok"]:
+        timeline.add_event("Calling delete_last_expense()", "Checked active transactions.", status="failed", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
+        raise HTTPException(status_code=404, detail="Ee month lo undo cheyadaniki expenses emi levu.")
+    d = del_res["deleted"]
+    timeline.add_event("Calling delete_last_expense()", f"Deleted TX #{d['id']}.", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
+    upd = tool_budget_status()
+    safe_res = tool_safe_to_spend_today(upd["data"])
+    timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+    timeline.add_event("Completed successfully", "Dashboard updated after undo.", result_summary="Undo successful", duration_ms=0.1)
     return {
-        "type": "clarification",
-        "reply": (
-            "I didn't quite catch that. You can log an expense like 'Spent 120 on lunch' or '50 bus', "
-            "ask 'Ee month food ki entha kharchu chesa?', or type 'undo' to remove the last expense."
-        ),
-        "agent_result": {
-            "status": "unclear_input",
-            "suggestion": "Try: 'Spent 120 on lunch' or 'How much did I spend on food?'",
-        },
-        "dashboard": get_dashboard_snapshot(),
+        "deleted": d,
+        "reply": f"Undone! Last expense '{d['note']}' ({format_currency(d['amount'])}) delete chesanu 🗑️. Updated balance: {format_currency(upd['data']['remaining_balance'])}.",
+        "execution_events": timeline.events,
+        "total_duration_ms": timeline.total_duration_ms(),
+        "dashboard": build_dashboard_snapshot(),
     }
 
 
-@app.post("/api/confirm")
-async def api_confirm(payload: ConfirmExpenseRequest) -> Dict[str, Any]:
-    if payload.action.lower() != "confirm":
-        return {
-            "type": "message",
-            "reply": "Expense cancelled. Nothing was added to your budget.",
-            "agent_result": {
-                "status": "cancelled",
-                "suggestion": "You can type another expense anytime.",
-            },
-            "dashboard": get_dashboard_snapshot(),
-        }
-
-    if payload.amount <= 0:
-        return {
-            "type": "clarification",
-            "reply": "Amount must be greater than zero. Please try again with a valid amount.",
-            "agent_result": {"status": "invalid_amount"},
-            "dashboard": get_dashboard_snapshot(),
-        }
-
-    result = add_expense(payload.amount, payload.category, payload.note)
-    status = result["status"]
-    amt_display = _format_num(payload.amount)
-    suggestion = _build_suggestion(status["category"], status["alert"])
-
-    alert_line = ""
-    if status["percentage"] >= 100:
-        alert_line = f" Alert: {status['category']} budget is OVER LIMIT ({status['budget_status']})!"
-    elif status["percentage"] >= 80:
-        alert_line = f" Alert: {status['category']} budget is NEAR LIMIT ({status['budget_status']})!"
-
-    reply = (
-        f"Added ₹{amt_display} to {status['category']} ({result['expense']['note']}). "
-        f"{status['category']} total: ₹{status['spent']} / ₹{status['budget']} ({status['budget_status']}). "
-        f"Remaining {status['category']} budget: ₹{status['remaining']}.{alert_line}"
-    )
-
-    agent_result = {
-        "expense": amt_display,
-        "category": status["category"],
-        "budget_status": status["budget_status"],
-        "alert": status["alert"],
-        "suggestion": suggestion,
-    }
-
-    return {
-        "type": "message",
-        "reply": reply,
-        "agent_result": agent_result,
-        "dashboard": get_dashboard_snapshot(),
-    }
-
-
-@app.post("/api/reset")
-async def api_reset() -> Dict[str, Any]:
-    """Reset in-memory sample data to initial state."""
-    global STATE
-    STATE = _create_initial_state()
-    return {
-        "status": "reset",
-        "dashboard": get_dashboard_snapshot(),
-    }
-
-
-@app.get("/api/report.csv")
-async def api_report_csv() -> Response:
-    """Download monthly expenses report as CSV (Date, Note, Category, Amount)."""
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["Date", "Note", "Category", "Amount"])
-    for exp in STATE["expenses"]:
-        writer.writerow([
-            exp["timestamp"],
-            exp["note"],
-            exp["category"],
-            _format_num(exp["amount"]),
-        ])
-
-    return Response(
-        content=output.getvalue(),
-        media_type="text/csv",
-        headers={
-            "Content-Disposition": 'attachment; filename="arthasaathi_monthly_report.csv"'
-        },
-    )
+@app.post("/api/expenses")
+async def direct_expense_endpoint(payload: DirectExpenseRequest) -> Dict[str, Any]:
+    """Protected endpoint: never bypasses > Rs.300 or over-budget approval."""
+    res = tool_add_expense(amount=payload.amount, category=payload.category, note=payload.note)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Invalid expense"))
+    if res.get("requires_approval"):
+        return {"requires_approval": True, "approval_request": res["approval_request"], "dashboard": build_dashboard_snapshot()}
+    return {"requires_approval": False, "transaction": res["transaction"], "dashboard": build_dashboard_snapshot()}
