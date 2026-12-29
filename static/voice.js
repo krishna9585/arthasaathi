@@ -1,6 +1,6 @@
-/* ArthaSaathi Voice Input Module (v3)
- * Strict guarantee: NEVER sends, submits, clicks Send, or dispatches Enter.
- * Only fills #chatInput and puts focus on it so the user can edit & send manually.
+/* ArthaSaathi Voice Input Module (v8)
+ * Fills #chatInput from SpeechRecognition and auto-sends once on end
+ * by calling window.sendMessageText() directly (same flow as manual Send).
  */
 (function () {
   "use strict";
@@ -10,6 +10,7 @@
   let listening = false;
   let fallbackTried = false;
   let lastVoiceActivityAt = 0;
+  let autoSentForSession = false;
 
   function getEls() {
     return {
@@ -27,7 +28,7 @@
     try {
       const end = input.value.length;
       input.setSelectionRange(end, end);
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function isListening() {
@@ -38,7 +39,19 @@
     return listening || Date.now() - lastVoiceActivityAt < 1000;
   }
 
+  function triggerVoiceAutoSend() {
+    if (autoSentForSession) return;
+    const { input } = getEls();
+    const text = input ? input.value.trim() : "";
+    if (!text) return;
+    if (window.isAppBusy && window.isAppBusy()) return;
+    if (typeof window.sendMessageText !== "function") return;
+    autoSentForSession = true;
+    window.sendMessageText(text);
+  }
+
   function stopVoiceInput(silent) {
+    if (silent) autoSentForSession = true;
     listening = false;
     lastVoiceActivityAt = Date.now();
     const { micBtn, input } = getEls();
@@ -46,15 +59,12 @@
     if (recognition) {
       try {
         recognition.stop();
-      } catch (_) {}
+      } catch (_) { }
     }
     if (silent) return;
     const val = input ? input.value.trim() : "";
     if (val) {
-      if (typeof window.showStatusBar === "function") {
-        window.showStatusBar("Text ready! Edit chesi Send click cheyandi.", "");
-      }
-      focusEditableInput();
+      triggerVoiceAutoSend();
     } else if (typeof window.hideStatusBar === "function") {
       window.hideStatusBar();
     }
@@ -65,7 +75,9 @@
     if (!input) return;
 
     try {
-      recognition = new SpeechRecognitionCtor();
+      const currentRec = new SpeechRecognitionCtor();
+      recognition = currentRec;
+      autoSentForSession = false;
       recognition.lang = lang;
       recognition.interimResults = true;
       recognition.continuous = false;
@@ -74,12 +86,13 @@
       const baseValue = input.value.trim();
 
       recognition.onstart = function () {
+        if (recognition !== currentRec) return;
         listening = true;
         lastVoiceActivityAt = Date.now();
         if (micBtn) micBtn.classList.add("listening");
         if (typeof window.showStatusBar === "function") {
           window.showStatusBar(
-            `Listening... (${lang}) — matladandi, Send kottina tarvathe velluthundi`,
+            `Listening... (${lang}) — matladandi, ayyaka automatic ga send avuthundi`,
             "listening",
             "Stop",
             function () { stopVoiceInput(false); }
@@ -116,82 +129,80 @@
         }
       };
 
-      recognition.onerror = function (event) {
-        if (event.error === "language-not-supported" && lang === "te-IN" && !fallbackTried) {
+        recognition.onerror = function (event) {
+          if (recognition !== currentRec) return;
+          if (event.error === "language-not-supported" && lang === "te-IN" && !fallbackTried) {
+            fallbackTried = true;
+            startRecognitionWithLang("en-IN");
+            return;
+          }
+          listening = false;
+          lastVoiceActivityAt = Date.now();
+          if (micBtn) micBtn.classList.remove("listening");
+          if (typeof window.showStatusBar !== "function") return;
+          if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+            window.showStatusBar("Mic permission denied. Browser settings lo allow cheyandi, leda type chey.", "warning");
+          } else if (event.error === "no-speech") {
+            window.showStatusBar("Voice vinapadaledu, malli try cheyandi leda type chey.", "warning");
+          } else {
+            window.showStatusBar("Voice support ledhu, type chey", "warning");
+          }
+        };
+
+        recognition.onend = function () {
+          if (recognition !== currentRec) return;
+          listening = false;
+          lastVoiceActivityAt = Date.now();
+          if (micBtn) micBtn.classList.remove("listening");
+          const val = input.value.trim();
+          if (val) {
+            triggerVoiceAutoSend();
+          } else if (typeof window.hideStatusBar === "function") {
+            window.hideStatusBar();
+          }
+        };
+
+        recognition.start();
+      } catch (_) {
+        if (lang === "te-IN" && !fallbackTried) {
           fallbackTried = true;
           startRecognitionWithLang("en-IN");
           return;
         }
         listening = false;
-        lastVoiceActivityAt = Date.now();
-        if (micBtn) micBtn.classList.remove("listening");
-        if (typeof window.showStatusBar !== "function") return;
-        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          window.showStatusBar("Mic permission denied. Browser settings lo allow cheyandi, leda type chey.", "warning");
-        } else if (event.error === "no-speech") {
-          window.showStatusBar("Voice vinapadaledu, malli try cheyandi leda type chey.", "warning");
-        } else {
+        if (typeof window.showStatusBar === "function") {
           window.showStatusBar("Voice support ledhu, type chey", "warning");
         }
-      };
-
-      recognition.onend = function () {
-        // Recognition ended — ONLY focus input box for editing. Never send or submit.
-        listening = false;
-        lastVoiceActivityAt = Date.now();
-        if (micBtn) micBtn.classList.remove("listening");
-        const val = input.value.trim();
-        if (val) {
-          if (typeof window.showStatusBar === "function") {
-            window.showStatusBar("Text ready! Edit chesi Send click cheyandi.", "");
-          }
-          focusEditableInput();
-        } else if (typeof window.hideStatusBar === "function") {
-          window.hideStatusBar();
-        }
-      };
-
-      recognition.start();
-    } catch (_) {
-      if (lang === "te-IN" && !fallbackTried) {
-        fallbackTried = true;
-        startRecognitionWithLang("en-IN");
-        return;
-      }
-      listening = false;
-      if (typeof window.showStatusBar === "function") {
-        window.showStatusBar("Voice support ledhu, type chey", "warning");
       }
     }
-  }
 
   function toggleVoiceInput(event) {
-    if (event) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    if (window.isAppBusy && window.isAppBusy()) return;
-    if (!SpeechRecognitionCtor) {
-      if (typeof window.showStatusBar === "function") {
-        window.showStatusBar("Voice support ledhu, type chey", "warning");
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
       }
-      if (typeof window.appendChatMessage === "function") {
-        window.appendChatMessage("agent", "Voice support ledhu, type chey", "ArthaSaathi • Voice");
+      if (window.isAppBusy && window.isAppBusy()) return;
+      if (!SpeechRecognitionCtor) {
+        if (typeof window.showStatusBar === "function") {
+          window.showStatusBar("Voice support ledhu, type chey", "warning");
+        }
+        if (typeof window.appendChatMessage === "function") {
+          window.appendChatMessage("agent", "Voice support ledhu, type chey", "ArthaSaathi • Voice");
+        }
+        return;
       }
-      return;
+      if (listening) {
+        stopVoiceInput(false);
+        return;
+      }
+      fallbackTried = false;
+      startRecognitionWithLang("te-IN");
     }
-    if (listening) {
-      stopVoiceInput(false);
-      return;
-    }
-    fallbackTried = false;
-    startRecognitionWithLang("te-IN");
-  }
 
-  window.ArthaSaathiVoice = {
-    isListening,
-    isInPostVoiceCooldown,
-    stopVoiceInput,
-    toggleVoiceInput,
-  };
-})();
+    window.ArthaSaathiVoice = {
+      isListening,
+      isInPostVoiceCooldown,
+      stopVoiceInput,
+      toggleVoiceInput,
+    };
+  }) ();

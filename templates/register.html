@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Register — ArthaSaathi</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --primary: #0f766e;
+      --primary-hover: #0d625b;
+      --danger: #dc2626;
+      --danger-soft: #fee2e2;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 18px;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+      background: linear-gradient(160deg, #f0fdfa 0%, #f4f6f8 55%, #e0f2fe 100%);
+      color: var(--text);
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 28px 26px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .brand-mark {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #0f766e, #0284c7);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 20px;
+    }
+    .brand h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+    .brand p { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+    .title { margin: 0 0 4px; font-size: 21px; font-weight: 800; }
+    .subtitle { margin: 0 0 20px; font-size: 13.5px; color: var(--text-muted); }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
+    .field input {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+    .field input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+    }
+    .hint { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
+    .error-box {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--danger-soft);
+      border: 1px solid #fecaca;
+      color: #991b1b;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .error-box.visible { display: block; }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      padding: 12px;
+      font-family: inherit;
+      font-size: 14.5px;
+      font-weight: 700;
+      cursor: pointer;
+      background: var(--primary);
+      color: #fff;
+      transition: background 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .switch-link {
+      margin-top: 18px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .switch-link a { color: var(--primary); font-weight: 700; text-decoration: none; }
+    .switch-link a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="auth-card">
+    <div class="brand">
+      <div class="brand-mark">₹</div>
+      <div>
+        <h1>ArthaSaathi</h1>
+        <p>Smart Student Budget Assistant</p>
+      </div>
+    </div>
+
+    <h2 class="title">Kotha account create cheyandi 🚀</h2>
+    <p class="subtitle">Mee personal budget &amp; expenses private ga save avuthayi.</p>
+
+    <div class="error-box" id="errorBox"></div>
+
+    <form id="registerForm">
+      <div class="field">
+        <label for="name">Name</label>
+        <input id="name" type="text" placeholder="Mee peru (e.g. Krishna)" required maxlength="80" autocomplete="name" />
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" type="email" placeholder="student@example.com" required autocomplete="email" />
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" placeholder="Minimum 6 characters" required minlength="6" autocomplete="new-password" />
+        <div class="hint">Minimum 6 characters undali.</div>
+      </div>
+      <button class="btn" id="submitBtn" type="submit">Register Avvandi</button>
+    </form>
+
+    <p class="switch-link">
+      Already account unda? <a href="/login">Login avvandi</a>
+    </p>
+  </main>
+
+  <script>
+    const form = document.getElementById("registerForm");
+    const errBox = document.getElementById("errorBox");
+    const btn = document.getElementById("submitBtn");
+
+    function showErr(msg) {
+      errBox.textContent = msg;
+      errBox.classList.add("visible");
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errBox.classList.remove("visible");
+      const name = document.getElementById("name").value.trim();
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+
+      if (password.length < 6) {
+        showErr("Password minimum 6 characters undali");
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Creating account...";
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, email, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showErr(data.detail || "Register failed. Malli try cheyandi.");
+          return;
+        }
+        window.location.href = "/";
+      } catch (_) {
+        showErr("Network error vachindi. Malli try cheyandi.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Register Avvandi";
+      }
+    });
+  </script>
+</body>
+</html>

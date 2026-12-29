@@ -1,12 +1,14 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ArthaSaathi — Smart Student Budget Assistant</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <style>
     :root {
@@ -31,7 +33,10 @@
       --radius: 14px;
     }
 
-    * { box-sizing: border-box; }
+    * {
+      box-sizing: border-box;
+    }
+
     body {
       margin: 0;
       font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
@@ -112,13 +117,15 @@
       color: var(--text);
     }
 
-    .pill.storage-local, .pill.ai-ready {
+    .pill.storage-local,
+    .pill.ai-ready {
       background: #ecfdf5;
       border-color: #a7f3d0;
       color: #065f46;
     }
 
-    .pill.storage-demo, .pill.ai-fallback {
+    .pill.storage-demo,
+    .pill.ai-fallback {
       background: #fffbeb;
       border-color: #fde68a;
       color: #92400e;
@@ -152,25 +159,43 @@
       transition: background 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
     }
 
-    .btn:active:not(:disabled) { transform: translateY(1px); }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
 
-    .btn-primary { background: var(--primary); color: #fff; }
-    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
 
     .btn-secondary {
       background: var(--surface);
       border-color: var(--border);
       color: var(--text);
     }
-    .btn-secondary:hover:not(:disabled) { background: var(--surface-muted); }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-muted);
+    }
 
     .btn-danger-outline {
       background: #fff;
       border-color: #fecaca;
       color: var(--danger);
     }
-    .btn-danger-outline:hover:not(:disabled) { background: var(--danger-soft); }
+
+    .btn-danger-outline:hover:not(:disabled) {
+      background: var(--danger-soft);
+    }
 
     .kpi-grid {
       display: grid;
@@ -234,8 +259,13 @@
       transition: width 0.3s ease, background 0.2s ease;
     }
 
-    .progress-fill.warning { background: var(--warning); }
-    .progress-fill.danger { background: var(--danger); }
+    .progress-fill.warning {
+      background: var(--warning);
+    }
+
+    .progress-fill.danger {
+      background: var(--danger);
+    }
 
     .alerts-stack {
       display: flex;
@@ -254,9 +284,23 @@
       border: 1px solid transparent;
     }
 
-    .alert-banner.danger { background: var(--danger-soft); border-color: #fecaca; color: #991b1b; }
-    .alert-banner.warning { background: var(--warning-soft); border-color: #fde68a; color: #92400e; }
-    .alert-banner.info { background: #e0f2fe; border-color: #bae6fd; color: #075985; }
+    .alert-banner.danger {
+      background: var(--danger-soft);
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+
+    .alert-banner.warning {
+      background: var(--warning-soft);
+      border-color: #fde68a;
+      color: #92400e;
+    }
+
+    .alert-banner.info {
+      background: #e0f2fe;
+      border-color: #bae6fd;
+      color: #075985;
+    }
 
     .workspace-grid {
       display: grid;
@@ -318,8 +362,15 @@
       max-width: 90%;
     }
 
-    .msg-row.user { align-self: flex-end; align-items: flex-end; }
-    .msg-row.agent { align-self: flex-start; align-items: flex-start; }
+    .msg-row.user {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+
+    .msg-row.agent {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
 
     .msg-bubble {
       padding: 10px 14px;
@@ -557,7 +608,10 @@
       border-color: #5eead4;
     }
 
-    .icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .icon-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
 
     .icon-btn.listening {
       background: var(--danger-soft);
@@ -581,12 +635,16 @@
       color: #075985;
     }
 
-    .input-status-bar.visible { display: flex; }
+    .input-status-bar.visible {
+      display: flex;
+    }
+
     .input-status-bar.listening {
       border-color: #fca5a5;
       background: #fef2f2;
       color: #991b1b;
     }
+
     .input-status-bar.warning {
       border-color: #fde68a;
       background: #fffbeb;
@@ -686,8 +744,15 @@
     }
 
     @keyframes pulseRing {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.32); }
-      50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); }
+
+      0%,
+      100% {
+        box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.32);
+      }
+
+      50% {
+        box-shadow: 0 0 0 6px rgba(220, 38, 38, 0);
+      }
     }
 
     .timeline-list {
@@ -721,9 +786,20 @@
       margin-top: 1px;
     }
 
-    .tl-dot.completed { background: var(--success-soft); color: var(--success); }
-    .tl-dot.waiting_approval { background: var(--warning-soft); color: var(--warning); }
-    .tl-dot.failed { background: var(--danger-soft); color: var(--danger); }
+    .tl-dot.completed {
+      background: var(--success-soft);
+      color: var(--success);
+    }
+
+    .tl-dot.waiting_approval {
+      background: var(--warning-soft);
+      color: var(--warning);
+    }
+
+    .tl-dot.failed {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
 
     .tl-top {
       display: flex;
@@ -733,7 +809,10 @@
       gap: 6px;
     }
 
-    .tl-title { font-size: 13px; font-weight: 700; }
+    .tl-title {
+      font-size: 13px;
+      font-weight: 700;
+    }
 
     .tl-badges {
       display: flex;
@@ -751,8 +830,16 @@
       font-weight: 600;
     }
 
-    .dur-tag { font-size: 11px; color: var(--text-muted); }
-    .tl-desc { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+    .dur-tag {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .tl-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
 
     .tl-result {
       font-size: 12px;
@@ -811,7 +898,9 @@
       background: var(--surface-muted);
     }
 
-    .tx-left { min-width: 0; }
+    .tx-left {
+      min-width: 0;
+    }
 
     .tx-note {
       font-size: 13.5px;
@@ -821,7 +910,10 @@
       text-overflow: ellipsis;
     }
 
-    .tx-sub { font-size: 11.5px; color: var(--text-muted); }
+    .tx-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
 
     .tx-amount {
       font-size: 14px;
@@ -844,28 +936,65 @@
       border-radius: 999px;
     }
 
-    .badge-healthy { background: var(--success-soft); color: #065f46; }
-    .badge-warning { background: var(--warning-soft); color: #92400e; }
-    .badge-danger { background: var(--danger-soft); color: #991b1b; }
+    .badge-healthy {
+      background: var(--success-soft);
+      color: #065f46;
+    }
+
+    .badge-warning {
+      background: var(--warning-soft);
+      color: #92400e;
+    }
+
+    .badge-danger {
+      background: var(--danger-soft);
+      color: #991b1b;
+    }
 
     @keyframes fadeSlideIn {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
+      from {
+        opacity: 0;
+        transform: translateY(4px);
+      }
+
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
     }
 
     @media (max-width: 1024px) {
-      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .workspace-grid { grid-template-columns: 1fr; }
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .workspace-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     @media (max-width: 560px) {
-      .app-shell { padding: 10px; }
-      .kpi-grid { grid-template-columns: 1fr; }
-      .approval-grid, .sim-grid, .bill-meta-grid { grid-template-columns: 1fr; }
-      .chat-feed { height: 300px; }
+      .app-shell {
+        padding: 10px;
+      }
+
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .approval-grid,
+      .sim-grid,
+      .bill-meta-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .chat-feed {
+        height: 300px;
+      }
     }
   </style>
 </head>
+
 <body>
   <div class="app-shell">
     <header class="topbar">
@@ -878,11 +1007,15 @@
       </div>
 
       <div class="topbar-meta">
+        <span class="pill" id="userPill">👤 {{ current_user.name if current_user else "Student" }}</span>
         <span class="pill" id="monthPill">--</span>
         <span class="pill" id="aiModePill">--</span>
         <span class="pill" id="storagePill" title="Active persistence mode">--</span>
         <button class="btn btn-danger-outline" id="undoHeaderBtn" type="button" onclick="undoLastExpense()">
           ↩ Undo Last
+        </button>
+        <button class="btn btn-secondary" id="logoutBtn" type="button" onclick="logoutUser()">
+          Logout
         </button>
       </div>
     </header>
@@ -936,7 +1069,8 @@
           <div class="card-header">
             <h2 class="card-title">💬 Tanglish AI Financial Agent</h2>
             <div style="display:flex;align-items:center;gap:6px;">
-              <button class="chip-btn" id="voiceReplyToggle" type="button" onclick="toggleVoiceReply()" style="display:none;" title="Toggle spoken replies">🔇 Voice Off</button>
+              <button class="chip-btn" id="voiceReplyToggle" type="button" onclick="toggleVoiceReply()"
+                style="display:none;" title="Toggle spoken replies">🔇 Voice Off</button>
               <span class="pill" style="font-size:11px;">Approval Gate: &gt; ₹300</span>
             </div>
           </div>
@@ -944,8 +1078,10 @@
           <div class="chat-feed" id="chatFeed">
             <div class="msg-row agent">
               <div class="msg-bubble">
-                Namaste! Nenu ArthaSaathi 😊. Ippudu Gemini AI planning + What-If simulation + <strong>🎤 Voice Input</strong> + <strong>📷 Bill Scan</strong> kuda ready!<br /><br />
-                Try: <strong>"lunch ki 150"</strong>, mic button tho matladandi, leda camera button tho bill photo upload cheyandi.
+                Namaste! Nenu ArthaSaathi 😊. Ippudu Gemini AI planning + What-If simulation + <strong>🎤 Voice
+                  Input</strong> + <strong>📷 Bill Scan</strong> kuda ready!<br /><br />
+                Try: <strong>"lunch ki 150"</strong>, mic button tho matladandi, leda camera button tho bill photo
+                upload cheyandi.
               </div>
               <div class="msg-meta">ArthaSaathi • Phase 3 Agent</div>
             </div>
@@ -956,32 +1092,40 @@
 
           <div class="chips-bar" aria-label="Quick examples">
             <button class="chip-btn" type="button" onclick="sendQuickPrompt('lunch ki 150')">lunch ki 150</button>
-            <button class="chip-btn" type="button" onclick="sendQuickPrompt('friends tho movie ki 400')">friends tho movie ki 400</button>
-            <button class="chip-btn" type="button" onclick="sendQuickPrompt('Movie ki 500 spend chesthe?')">Movie ki 500 spend chesthe?</button>
-            <button class="chip-btn" type="button" onclick="sendQuickPrompt('phone 12000 konthe em avuthundi')">phone 12000 konthe em avuthundi</button>
-            <button class="chip-btn" type="button" onclick="sendQuickPrompt('Ee nela savings goal complete avuthundha? Friends tho movie ki 400 kharchu cheyacha?')">Goal + Movie 400?</button>
-            <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense 120 ga edit chey')">edit last to 120</button>
-            <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense delete chey')">last expense delete chey</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('friends tho movie ki 400')">friends tho
+              movie ki 400</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('Movie ki 500 spend chesthe?')">Movie ki 500
+              spend chesthe?</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('phone 12000 konthe em avuthundi')">phone
+              12000 konthe em avuthundi</button>
+            <button class="chip-btn" type="button"
+              onclick="sendQuickPrompt('Ee nela savings goal complete avuthundha? Friends tho movie ki 400 kharchu cheyacha?')">Goal
+              + Movie 400?</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense 120 ga edit chey')">edit last
+              to 120</button>
+            <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense delete chey')">last expense
+              delete chey</button>
           </div>
 
           <div class="input-status-bar" id="inputStatusBar">
             <span id="inputStatusText"></span>
-            <button class="chip-btn" id="inputStatusAction" type="button" style="display:none;padding:2px 8px;font-size:11px;">Stop</button>
+            <button class="chip-btn" id="inputStatusAction" type="button"
+              style="display:none;padding:2px 8px;font-size:11px;">Stop</button>
           </div>
 
           <div class="composer" id="chatForm" role="group" aria-label="Message composer">
-            <input
-              id="chatInput"
-              type="text"
-              maxlength="500"
-              placeholder="Type, speak 🎤, or scan bill 📷... e.g. 'lunch ki 150'"
-              autocomplete="off"
-              onkeydown="handleChatInputKeydown(event)"
-            />
-            <button class="icon-btn" id="micBtn" type="button" onclick="window.ArthaSaathiVoice && window.ArthaSaathiVoice.toggleVoiceInput(event)" title="Voice input (te-IN / en-IN)" aria-label="Voice input">🎤</button>
-            <input id="billFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" style="display:none;" onchange="handleBillFileSelect(event)" />
-            <button class="icon-btn" id="billUploadBtn" type="button" onclick="triggerBillUpload()" title="Scan bill photo with Gemini Vision" aria-label="Upload bill photo">📷</button>
-            <button class="btn btn-primary" id="sendBtn" type="button" onclick="handleManualSendClick(event)">Send</button>
+            <input id="chatInput" type="text" maxlength="500"
+              placeholder="Type, speak 🎤, or scan bill 📷... e.g. 'lunch ki 150'" autocomplete="off"
+              onkeydown="handleChatInputKeydown(event)" />
+            <button class="icon-btn" id="micBtn" type="button"
+              onclick="window.ArthaSaathiVoice && window.ArthaSaathiVoice.toggleVoiceInput(event)"
+              title="Voice input (te-IN / en-IN)" aria-label="Voice input">🎤</button>
+            <input id="billFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+              style="display:none;" onchange="handleBillFileSelect(event)" />
+            <button class="icon-btn" id="billUploadBtn" type="button" onclick="triggerBillUpload()"
+              title="Scan bill photo with Gemini Vision" aria-label="Upload bill photo">📷</button>
+            <button class="btn btn-primary" id="sendBtn" type="button"
+              onclick="handleManualSendClick(event)">Send</button>
           </div>
         </section>
 
@@ -1037,7 +1181,8 @@
         <section class="card">
           <div class="card-header">
             <h2 class="card-title">🧾 Recent Transactions</h2>
-            <button class="btn btn-secondary" id="undoCardBtn" type="button" onclick="undoLastExpense()" style="padding:5px 10px;font-size:12px;">
+            <button class="btn btn-secondary" id="undoCardBtn" type="button" onclick="undoLastExpense()"
+              style="padding:5px 10px;font-size:12px;">
               Undo Last
             </button>
           </div>
@@ -1292,8 +1437,8 @@
         sim.verdict === "affordable"
           ? "badge-healthy"
           : sim.verdict === "caution"
-          ? "badge-warning"
-          : "badge-danger";
+            ? "badge-warning"
+            : "badge-danger";
 
       return `
         <div class="sim-card">
@@ -1433,17 +1578,16 @@
             </div>
           </div>
 
-          ${
-            approval.exceeds_budget
-              ? `<div class="over-budget-warning">
+          ${approval.exceeds_budget
+          ? `<div class="over-budget-warning">
                    ⚠️ <strong>Budget Exceed Warning:</strong> Ee action approve chesthe remaining balance negative avuthundi.
                    <label class="over-budget-check">
                      <input type="checkbox" id="overBudgetCheckbox" onchange="toggleApproveBtn()" />
                      Yes, I confirm this over-budget expense.
                    </label>
                  </div>`
-              : ""
-          }
+          : ""
+        }
 
           <div class="approval-actions">
             <button class="btn btn-secondary" type="button" onclick="submitApprovalDecision('${safeId}', 'cancel')">
@@ -1483,7 +1627,7 @@
     }
 
     // ========================================================================
-    // Phase 3: Voice Input helper hooks (logic lives in /static/voice.js?v=3)
+    // Phase 3: Voice Input helper hooks (logic lives in /static/voice.js?v=5)
     // ========================================================================
     window.isAppBusy = () => isBusy;
     let voiceReplyEnabled = false;
@@ -1513,7 +1657,7 @@
         utter.lang = "en-IN";
         utter.rate = 1.0;
         window.speechSynthesis.speak(utter);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     function showStatusBar(text, variant = "", actionLabel = null, onAction = null) {
@@ -1608,11 +1752,10 @@
                   ${catOptions}
                 </select>
               </div>
-              ${
-                scan.possible_duplicate
-                  ? `<div class="bill-dup-warn">⚠️ <strong>Possible Duplicate:</strong> ${escapeHtml(scan.duplicate_reason || "Similar expense already undi.")}</div>`
-                  : ""
-              }
+              ${scan.possible_duplicate
+          ? `<div class="bill-dup-warn">⚠️ <strong>Possible Duplicate:</strong> ${escapeHtml(scan.duplicate_reason || "Similar expense already undi.")}</div>`
+          : ""
+        }
             </div>
           </div>
           <div class="approval-actions" style="margin-top:10px;">
@@ -1906,8 +2049,17 @@
       }
     }
 
+    async function logoutUser() {
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } finally {
+        window.location.href = "/login";
+      }
+    }
+
     updateDashboardState(INITIAL_DASHBOARD);
   </script>
-  <script src="/static/voice.js?v=3"></script>
+  <script src="/static/voice.js?v=10"></script>
 </body>
+
 </html>

@@ -3,23 +3,35 @@ from __future__ import annotations
 import base64
 import binascii
 import calendar
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+import bcrypt
 import httpx
+try:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+except ImportError:  # Graceful fallback if driver not installed yet
+    psycopg2 = None
+    RealDictCursor = None
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -202,6 +214,104 @@ def format_currency(amount: float) -> str:
     return f"₹{int(rounded):,}" if rounded.is_integer() else f"₹{rounded:,.2f}"
 
 
+SESSION_COOKIE_NAME = "arthasathi_session"
+SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7 days
+current_user_id: ContextVar[str] = ContextVar("current_user_id", default="__anonymous__")
+
+
+def _get_secret_key() -> str:
+    key = os.environ.get("SECRET_KEY", "").strip()
+    if key:
+        return key
+    # Ephemeral fallback only if SECRET_KEY is missing (never hardcoded)
+    generated = secrets.token_hex(32)
+    os.environ["SECRET_KEY"] = generated
+    return generated
+
+
+def hash_password(plain_password: str) -> str:
+    return bcrypt.hashpw(plain_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(plain_password: str, password_hash: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def create_session_token(user_id: str, email: str, name: str) -> str:
+    payload = {
+        "uid": str(user_id),
+        "email": email,
+        "name": name,
+        "exp": int(time.time()) + SESSION_TTL_SECONDS,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    b64_payload = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    sig = hmac.new(_get_secret_key().encode("utf-8"), b64_payload.encode("ascii"), hashlib.sha256).digest()
+    b64_sig = base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+    return f"{b64_payload}.{b64_sig}"
+
+
+def verify_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not token or "." not in token:
+        return None
+    parts = token.split(".", 1)
+    if len(parts) != 2:
+        return None
+    b64_payload, b64_sig = parts
+    expected_sig = hmac.new(
+        _get_secret_key().encode("utf-8"), b64_payload.encode("ascii"), hashlib.sha256
+    ).digest()
+    expected_b64 = base64.urlsafe_b64encode(expected_sig).rstrip(b"=").decode("ascii")
+    if not hmac.compare_digest(b64_sig, expected_b64):
+        return None
+    try:
+        pad = "=" * ((4 - len(b64_payload) % 4) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(b64_payload + pad).decode("utf-8"))
+        if int(payload.get("exp", 0)) <= int(time.time()):
+            return None
+        if not payload.get("uid"):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def _active_uid() -> str:
+    return current_user_id.get() or "__anonymous__"
+
+
+def _set_session_cookie(response: JSONResponse, request: Request, user: Dict[str, Any]) -> None:
+    token = create_session_token(str(user["id"]), user["email"], user["name"])
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "") == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+
+
+def get_session_user(request: Request) -> Optional[Dict[str, Any]]:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    payload = verify_session_token(token)
+    if not payload:
+        return None
+    return {"id": str(payload["uid"]), "email": str(payload.get("email", "")), "name": str(payload.get("name", "Student"))}
+
+
+def require_api_user(request: Request) -> Dict[str, Any]:
+    user = get_session_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Login required")
+    return user
+
+
 # ==============================================================================
 # Storage Abstraction (SQLite Local + Safe In-Memory Fallback for Vercel)
 # ==============================================================================
@@ -245,6 +355,10 @@ class StorageBackend(ABC):
     def get_bill_scan(self, scan_id: str) -> Optional[Dict[str, Any]]: ...
     @abstractmethod
     def update_bill_scan_status(self, scan_id: str, status: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def create_user(self, name: str, email: str, password_hash: str) -> Dict[str, Any]: ...
+    @abstractmethod
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]: ...
 
 
 class SQLiteStorage(StorageBackend):
@@ -341,7 +455,19 @@ class SQLiteStorage(StorageBackend):
                 )
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             self._ensure_column(cur, "expenses", "merchant", "TEXT")
+            self._ensure_column(cur, "expenses", "user_id", "TEXT")
             self._ensure_column(cur, "pending_approvals", "action_type", "TEXT NOT NULL DEFAULT 'add'")
             self._ensure_column(cur, "pending_approvals", "target_expense_id", "INTEGER")
             for k, v in {
@@ -365,10 +491,11 @@ class SQLiteStorage(StorageBackend):
             now = now_ist()
             mk = month_key or now.strftime("%Y-%m")
             created_at = now.isoformat()
+            uid = _active_uid()
             cur = conn.cursor()
             cur.execute(
-                "INSERT INTO expenses (amount, category, note, merchant, month_key, created_at, created_ts, is_deleted, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
-                (round(float(amount), 2), category, note, merchant, mk, created_at, time.time(), client_request_id),
+                "INSERT INTO expenses (user_id, amount, category, note, merchant, month_key, created_at, created_ts, is_deleted, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                (uid, round(float(amount), 2), category, note, merchant, mk, created_at, time.time(), client_request_id),
             )
             eid = cur.lastrowid
             cur.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", ("ADD_EXPENSE", eid, f"{category}: {amount} ({note})", created_at))
@@ -377,8 +504,8 @@ class SQLiteStorage(StorageBackend):
     def list_expenses(self, month_key: str, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock, self._conn() as conn:
             rows = conn.execute(
-                "SELECT id, amount, category, note, merchant, month_key, created_at FROM expenses WHERE month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT ?",
-                (month_key, limit),
+                "SELECT id, amount, category, note, merchant, month_key, created_at FROM expenses WHERE user_id = ? AND month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT ?",
+                (_active_uid(), month_key, limit),
             ).fetchall()
             return [self._row_to_tx(r) for r in rows]
 
@@ -388,19 +515,19 @@ class SQLiteStorage(StorageBackend):
 
     def delete_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
         with self._lock, self._conn() as conn:
-            row = conn.execute("SELECT * FROM expenses WHERE month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (month_key,)).fetchone()
+            row = conn.execute("SELECT * FROM expenses WHERE user_id = ? AND month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (_active_uid(), month_key)).fetchone()
             if not row:
                 return None
-            conn.execute("UPDATE expenses SET is_deleted = 1 WHERE id = ?", (row["id"],))
+            conn.execute("UPDATE expenses SET is_deleted = 1 WHERE id = ? AND user_id = ?", (row["id"], _active_uid()))
             conn.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", ("DELETE_EXPENSE", row["id"], f"Deleted {row['category']}: {row['amount']} ({row['note']})", now_ist().isoformat()))
             return self._row_to_tx(row)
 
     def edit_last_expense(self, month_key: str, new_amount: float, target_expense_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         with self._lock, self._conn() as conn:
             if target_expense_id is not None:
-                row = conn.execute("SELECT * FROM expenses WHERE id = ? AND month_key = ? AND is_deleted = 0", (target_expense_id, month_key)).fetchone()
+                row = conn.execute("SELECT * FROM expenses WHERE id = ? AND user_id = ? AND month_key = ? AND is_deleted = 0", (target_expense_id, _active_uid(), month_key)).fetchone()
             else:
-                row = conn.execute("SELECT * FROM expenses WHERE month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (month_key,)).fetchone()
+                row = conn.execute("SELECT * FROM expenses WHERE user_id = ? AND month_key = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (_active_uid(), month_key)).fetchone()
             if not row:
                 return None
             old_amt = float(row["amount"])
@@ -455,8 +582,8 @@ class SQLiteStorage(StorageBackend):
     def find_recent_duplicate(self, amount: float, category: str, note: str, window_seconds: float) -> Optional[Dict[str, Any]]:
         with self._lock, self._conn() as conn:
             row = conn.execute(
-                "SELECT id, amount, category, note FROM expenses WHERE is_deleted = 0 AND amount = ? AND category = ? AND LOWER(note) = LOWER(?) AND created_ts >= ? ORDER BY id DESC LIMIT 1",
-                (round(float(amount), 2), category, note, time.time() - window_seconds),
+                "SELECT id, amount, category, note FROM expenses WHERE user_id = ? AND is_deleted = 0 AND amount = ? AND category = ? AND LOWER(note) = LOWER(?) AND created_ts >= ? ORDER BY id DESC LIMIT 1",
+                (_active_uid(), round(float(amount), 2), category, note, time.time() - window_seconds),
             ).fetchone()
             return dict(row) if row else None
 
@@ -540,6 +667,21 @@ class SQLiteStorage(StorageBackend):
             conn.execute("UPDATE pending_bill_scans SET status = ? WHERE scan_id = ?", (status, scan_id))
         return self.get_bill_scan(scan_id)
 
+    def create_user(self, name: str, email: str, password_hash: str) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist().isoformat()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (name.strip(), email.strip().lower(), password_hash, now),
+            )
+            return {"id": str(cur.lastrowid), "name": name.strip(), "email": email.strip().lower(), "created_at": now}
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            row = conn.execute("SELECT id, name, email, password_hash, created_at FROM users WHERE LOWER(email) = LOWER(?)", (email.strip(),)).fetchone()
+            return {"id": str(row["id"]), "name": row["name"], "email": row["email"], "password_hash": row["password_hash"], "created_at": row["created_at"]} if row else None
+
 
 class InMemoryStorage(StorageBackend):
     """Thread-safe ephemeral in-memory storage fallback for serverless deployments (e.g., Vercel)."""
@@ -550,6 +692,8 @@ class InMemoryStorage(StorageBackend):
         self.is_persistent = False
         self._lock = threading.RLock()
         self._next_id = 1
+        self._next_user_id = 1
+        self._users: Dict[str, Dict[str, Any]] = {}
         self._expenses: List[Dict[str, Any]] = []
         self._approvals: Dict[str, Dict[str, Any]] = {}
         self._bill_scans: Dict[str, Dict[str, Any]] = {}
@@ -576,7 +720,7 @@ class InMemoryStorage(StorageBackend):
             eid = self._next_id
             self._next_id += 1
             rec = {
-                "id": eid, "amount": round(float(amount), 2), "category": category, "note": note,
+                "id": eid, "user_id": _active_uid(), "amount": round(float(amount), 2), "category": category, "note": note,
                 "merchant": merchant, "month_key": month_key or now.strftime("%Y-%m"),
                 "created_at": now.isoformat(), "created_ts": time.time(),
                 "display_time": now.strftime("%d %b, %I:%M %p"), "is_deleted": False,
@@ -588,7 +732,8 @@ class InMemoryStorage(StorageBackend):
 
     def list_expenses(self, month_key: str, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
-            return [self._pub(e) for e in reversed(self._expenses) if not e["is_deleted"] and e["month_key"] == month_key][:limit]
+            uid = _active_uid()
+            return [self._pub(e) for e in reversed(self._expenses) if not e["is_deleted"] and e.get("user_id") == uid and e["month_key"] == month_key][:limit]
 
     def get_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
         items = self.list_expenses(month_key=month_key, limit=1)
@@ -596,8 +741,9 @@ class InMemoryStorage(StorageBackend):
 
     def delete_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
         with self._lock:
+            uid = _active_uid()
             for e in reversed(self._expenses):
-                if not e["is_deleted"] and e["month_key"] == month_key:
+                if not e["is_deleted"] and e.get("user_id") == uid and e["month_key"] == month_key:
                     e["is_deleted"] = True
                     self._audit_log.append({"action": "DELETE_EXPENSE", "expense_id": e["id"], "details": f"Deleted {e['category']}: {e['amount']}", "created_at": now_ist().isoformat()})
                     return self._pub(e)
@@ -605,8 +751,9 @@ class InMemoryStorage(StorageBackend):
 
     def edit_last_expense(self, month_key: str, new_amount: float, target_expense_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
+            uid = _active_uid()
             for e in reversed(self._expenses):
-                if e["is_deleted"] or e["month_key"] != month_key:
+                if e["is_deleted"] or e.get("user_id") != uid or e["month_key"] != month_key:
                     continue
                 if target_expense_id is not None and e["id"] != target_expense_id:
                     continue
@@ -653,8 +800,9 @@ class InMemoryStorage(StorageBackend):
     def find_recent_duplicate(self, amount: float, category: str, note: str, window_seconds: float) -> Optional[Dict[str, Any]]:
         with self._lock:
             cutoff = time.time() - window_seconds
+            uid = _active_uid()
             for e in reversed(self._expenses):
-                if not e["is_deleted"] and e["amount"] == round(float(amount), 2) and e["category"] == category and e["note"].lower() == note.lower() and e["created_ts"] >= cutoff:
+                if not e["is_deleted"] and e.get("user_id") == uid and e["amount"] == round(float(amount), 2) and e["category"] == category and e["note"].lower() == note.lower() and e["created_ts"] >= cutoff:
                     return dict(e)
             return None
 
@@ -716,10 +864,540 @@ class InMemoryStorage(StorageBackend):
             item["status"] = status
             return dict(item)
 
+    def create_user(self, name: str, email: str, password_hash: str) -> Dict[str, Any]:
+        with self._lock:
+            key = email.strip().lower()
+            if key in self._users:
+                raise ValueError("duplicate_email")
+            uid = str(self._next_user_id)
+            self._next_user_id += 1
+            rec = {"id": uid, "name": name.strip(), "email": key, "password_hash": password_hash, "created_at": now_ist().isoformat()}
+            self._users[key] = rec
+            return {k: rec[k] for k in ("id", "name", "email", "created_at")}
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            rec = self._users.get(email.strip().lower())
+            return dict(rec) if rec else None
+
+
+class PostgresStorage(StorageBackend):
+    """Supabase / PostgreSQL storage backend (reads DATABASE_URL from env only)."""
+
+    def __init__(self, database_url: str) -> None:
+        if psycopg2 is None or RealDictCursor is None:
+            raise RuntimeError("psycopg2-binary is not installed")
+        self._dsn = self._normalize_dsn(database_url)
+        self.storage_mode = "postgres_supabase"
+        self.storage_label = "PostgreSQL (Supabase)"
+        self.is_persistent = True
+        self._lock = threading.RLock()
+        self._persistent_conn: Any = None
+        self._request_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._seen_alerts: set[str] = set()
+        self._init_schema()
+
+    @staticmethod
+    def _normalize_dsn(raw_url: str) -> str:
+        url = raw_url.strip()
+        if url.startswith("postgres://"):
+            url = "postgresql://" + url[len("postgres://"):]
+        parsed = urlparse(url)
+        params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        host = (parsed.hostname or "").lower()
+        if "sslmode" not in params and host not in {"localhost", "127.0.0.1", "::1"}:
+            params["sslmode"] = "require"
+        if "connect_timeout" not in params:
+            params["connect_timeout"] = "15"
+        return urlunparse(parsed._replace(query=urlencode(params)))
+
+    @staticmethod
+    def _safe_host_label(raw_url: str) -> str:
+        try:
+            parsed = urlparse(raw_url.strip())
+            host = parsed.hostname or "unknown-host"
+            port = f":{parsed.port}" if parsed.port else ""
+            return f"{host}{port}"
+        except Exception:
+            return "unknown-host"
+
+    @contextmanager
+    def _conn(self) -> Iterator[Any]:
+        """Reuse a single TLS connection per instance (fast!) with auto-reconnect on drop."""
+        with self._lock:
+            if self._persistent_conn is None or getattr(self._persistent_conn, "closed", 1):
+                self._persistent_conn = psycopg2.connect(self._dsn, cursor_factory=RealDictCursor)
+            conn = self._persistent_conn
+            try:
+                yield conn
+                conn.commit()
+            except Exception as exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                # Drop dead connection so next call reconnects cleanly
+                if getattr(conn, "closed", 0) or isinstance(exc, getattr(psycopg2, "OperationalError", ())):
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    self._persistent_conn = None
+                raise
+
+    @staticmethod
+    def _row_to_tx(r: Dict[str, Any]) -> Dict[str, Any]:
+        raw_dt = r.get("created_at")
+        if isinstance(raw_dt, datetime):
+            dt = raw_dt.astimezone(IST) if raw_dt.tzinfo else raw_dt.replace(tzinfo=IST)
+        elif isinstance(raw_dt, str) and raw_dt:
+            parsed_dt = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+            dt = parsed_dt.astimezone(IST) if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=IST)
+        else:
+            dt = now_ist()
+        month_key = r.get("month_key") or dt.strftime("%Y-%m")
+        return {
+            "id": int(r["id"]),
+            "amount": float(r["amount"]),
+            "category": r["category"],
+            "note": r["description"],
+            "merchant": r.get("merchant"),
+            "month_key": month_key,
+            "created_at": dt.isoformat(),
+            "display_time": dt.strftime("%d %b, %I:%M %p"),
+        }
+
+    def _init_schema(self) -> None:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        email TEXT NOT NULL UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS expenses (
+                        id SERIAL PRIMARY KEY,
+                        user_id TEXT NOT NULL DEFAULT 'default',
+                        amount NUMERIC(12, 2) NOT NULL,
+                        category TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+                # Safe additive columns for existing ArthaSaathi fields
+                cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS merchant TEXT")
+                cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS month_key TEXT")
+                cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS created_ts DOUBLE PRECISION")
+                cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE")
+                cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS client_request_id TEXT")
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_approvals (
+                        approval_id TEXT PRIMARY KEY,
+                        amount NUMERIC(12, 2) NOT NULL,
+                        category TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        exceeds_budget BOOLEAN NOT NULL,
+                        current_remaining NUMERIC(12, 2) NOT NULL,
+                        projected_remaining NUMERIC(12, 2) NOT NULL,
+                        reason TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        expires_ts DOUBLE PRECISION NOT NULL,
+                        action_type TEXT NOT NULL DEFAULT 'add',
+                        target_expense_id INTEGER
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_bill_scans (
+                        scan_id TEXT PRIMARY KEY,
+                        merchant TEXT,
+                        amount NUMERIC(12, 2) NOT NULL,
+                        category TEXT NOT NULL,
+                        purchase_date TEXT,
+                        items_json TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        possible_duplicate BOOLEAN NOT NULL DEFAULT FALSE,
+                        duplicate_reason TEXT,
+                        confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                        status TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        expires_ts DOUBLE PRECISION NOT NULL
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS audit_log (
+                        id SERIAL PRIMARY KEY,
+                        action TEXT NOT NULL,
+                        expense_id INTEGER,
+                        details TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                for k, v in {
+                    "monthly_budget": str(DEFAULT_MONTHLY_BUDGET),
+                    "savings_goal_name": DEFAULT_SAVINGS_GOAL_NAME,
+                    "savings_goal_target": str(DEFAULT_SAVINGS_GOAL_TARGET),
+                }.items():
+                    cur.execute(
+                        "INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
+                        (k, v),
+                    )
+
+    def get_settings(self) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT key, value FROM settings")
+                data = {r["key"]: r["value"] for r in cur.fetchall()}
+                return {
+                    "monthly_budget": float(data.get("monthly_budget", DEFAULT_MONTHLY_BUDGET)),
+                    "savings_goal_name": data.get("savings_goal_name", DEFAULT_SAVINGS_GOAL_NAME),
+                    "savings_goal_target": float(data.get("savings_goal_target", DEFAULT_SAVINGS_GOAL_TARGET)),
+                }
+
+    def add_expense(self, amount: float, category: str, note: str, merchant: Optional[str] = None, month_key: Optional[str] = None, client_request_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            mk = month_key or now.strftime("%Y-%m")
+            rounded = round(float(amount), 2)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO expenses (user_id, amount, category, description, merchant, month_key, created_at, created_ts, is_deleted, client_request_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, FALSE, %s)
+                    RETURNING id, amount, category, description, merchant, month_key, created_at
+                    """,
+                    ("default" if False else _active_uid(), rounded, category, note, merchant, mk, now, time.time(), client_request_id),
+                )
+                row = cur.fetchone()
+                cur.execute(
+                    "INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (%s, %s, %s, %s)",
+                    ("ADD_EXPENSE", row["id"], f"{category}: {rounded} ({note})", now.isoformat()),
+                )
+                return self._row_to_tx(row)
+
+    def list_expenses(self, month_key: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, amount, category, description, merchant, month_key, created_at
+                    FROM expenses
+                    WHERE user_id = %s
+                      AND COALESCE(month_key, TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')) = %s
+                      AND COALESCE(is_deleted, FALSE) = FALSE
+                    ORDER BY id DESC
+                    LIMIT %s
+                    """,
+                    (_active_uid(), month_key, limit),
+                )
+                return [self._row_to_tx(r) for r in cur.fetchall()]
+
+    def get_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
+        items = self.list_expenses(month_key=month_key, limit=1)
+        return items[0] if items else None
+
+    def delete_last_expense(self, month_key: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, amount, category, description, merchant, month_key, created_at
+                    FROM expenses
+                    WHERE user_id = %s
+                      AND COALESCE(month_key, TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')) = %s
+                      AND COALESCE(is_deleted, FALSE) = FALSE
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (_active_uid(), month_key),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                cur.execute("UPDATE expenses SET is_deleted = TRUE WHERE id = %s AND user_id = %s", (row["id"], _active_uid()))
+                cur.execute(
+                    "INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (%s, %s, %s, %s)",
+                    ("DELETE_EXPENSE", row["id"], f"Deleted {row['category']}: {row['amount']} ({row['description']})", now_ist().isoformat()),
+                )
+                return self._row_to_tx(row)
+
+    def edit_last_expense(self, month_key: str, new_amount: float, target_expense_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                if target_expense_id is not None:
+                    cur.execute(
+                        """
+                        SELECT id, amount, category, description, merchant, month_key, created_at
+                        FROM expenses
+                        WHERE id = %s
+                          AND user_id = %s
+                          AND COALESCE(month_key, TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')) = %s
+                          AND COALESCE(is_deleted, FALSE) = FALSE
+                        """,
+                        (target_expense_id, _active_uid(), month_key),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, amount, category, description, merchant, month_key, created_at
+                        FROM expenses
+                        WHERE user_id = %s
+                          AND COALESCE(month_key, TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')) = %s
+                          AND COALESCE(is_deleted, FALSE) = FALSE
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """,
+                        (_active_uid(), month_key),
+                    )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                old_amt = float(row["amount"])
+                rounded_new = round(float(new_amount), 2)
+                cur.execute("UPDATE expenses SET amount = %s WHERE id = %s", (rounded_new, row["id"]))
+                cur.execute(
+                    "INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (%s, %s, %s, %s)",
+                    ("EDIT_EXPENSE", row["id"], f"Edited {row['category']}: {old_amt} -> {rounded_new}", now_ist().isoformat()),
+                )
+                res = self._row_to_tx(row)
+                res["old_amount"] = old_amt
+                res["amount"] = rounded_new
+                return res
+
+    def create_approval(self, amount: float, category: str, note: str, exceeds_budget: bool, current_remaining: float, projected_remaining: float, reason: str, action_type: str = "add", target_expense_id: Optional[int] = None) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            approval_id = f"apr_{uuid.uuid4().hex[:12]}"
+            expires_ts = time.time() + APPROVAL_TTL_SECONDS
+            created_at = now.isoformat()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO pending_approvals (
+                        approval_id, amount, category, note, exceeds_budget,
+                        current_remaining, projected_remaining, reason, status,
+                        created_at, expires_ts, action_type, target_expense_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s, %s)
+                    """,
+                    (
+                        approval_id, round(float(amount), 2), category, note, bool(exceeds_budget),
+                        round(float(current_remaining), 2), round(float(projected_remaining), 2),
+                        reason, created_at, expires_ts, action_type, target_expense_id,
+                    ),
+                )
+            return {
+                "approval_id": approval_id, "amount": round(float(amount), 2), "category": category, "note": note,
+                "date": now.strftime("%d %b %Y, %I:%M %p"), "exceeds_budget": bool(exceeds_budget),
+                "current_remaining": round(float(current_remaining), 2), "projected_remaining": round(float(projected_remaining), 2),
+                "reason": reason, "action_type": action_type, "target_expense_id": target_expense_id,
+                "status": "pending", "expires_ts": expires_ts, "expires_in_seconds": APPROVAL_TTL_SECONDS,
+            }
+
+    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM pending_approvals WHERE approval_id = %s", (approval_id,))
+                row = cur.fetchone()
+                if not row:
+                    return None
+                status = row["status"]
+                if status == "pending" and time.time() > float(row["expires_ts"]):
+                    cur.execute("UPDATE pending_approvals SET status = 'expired' WHERE approval_id = %s", (approval_id,))
+                    status = "expired"
+                return {
+                    "approval_id": row["approval_id"], "amount": float(row["amount"]), "category": row["category"],
+                    "note": row["note"], "exceeds_budget": bool(row["exceeds_budget"]),
+                    "current_remaining": float(row["current_remaining"]), "projected_remaining": float(row["projected_remaining"]),
+                    "reason": row["reason"], "action_type": row["action_type"], "target_expense_id": row["target_expense_id"],
+                    "status": status, "created_at": row["created_at"], "expires_ts": float(row["expires_ts"]),
+                }
+
+    def update_approval_status(self, approval_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE pending_approvals SET status = %s WHERE approval_id = %s", (status, approval_id))
+        return self.get_approval(approval_id)
+
+    def find_recent_duplicate(self, amount: float, category: str, note: str, window_seconds: float) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, amount, category, description AS note
+                    FROM expenses
+                    WHERE user_id = %s
+                      AND COALESCE(is_deleted, FALSE) = FALSE
+                      AND amount = %s
+                      AND category = %s
+                      AND LOWER(description) = LOWER(%s)
+                      AND created_ts >= %s
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (_active_uid(), round(float(amount), 2), category, note, time.time() - window_seconds),
+                )
+                row = cur.fetchone()
+                return {"id": int(row["id"]), "amount": float(row["amount"]), "category": row["category"], "note": row["note"]} if row else None
+
+    def get_cached_request(self, client_request_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._request_cache.get(client_request_id)
+            if not item or time.time() - item[0] > 60.0:
+                self._request_cache.pop(client_request_id, None)
+                return None
+            return item[1]
+
+    def save_cached_request(self, client_request_id: str, response_payload: Dict[str, Any]) -> None:
+        with self._lock:
+            if len(self._request_cache) > 200:
+                self._request_cache.clear()
+            self._request_cache[client_request_id] = (time.time(), response_payload)
+
+    def mark_alerts_seen(self, alert_keys: List[str]) -> List[str]:
+        with self._lock:
+            fresh = [k for k in alert_keys if k not in self._seen_alerts]
+            self._seen_alerts.update(fresh)
+            self._seen_alerts.intersection_update(set(alert_keys))
+            return fresh
+
+    def log_audit(self, action: str, expense_id: Optional[int], details: str) -> None:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (%s, %s, %s, %s)",
+                    (action, expense_id, details, now_ist().isoformat()),
+                )
+
+    def create_bill_scan(self, merchant: Optional[str], amount: float, category: str, purchase_date: Optional[str], items: List[str], note: str, possible_duplicate: bool, duplicate_reason: Optional[str], confidence: float) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            scan_id = f"bill_{uuid.uuid4().hex[:12]}"
+            expires_ts = time.time() + BILL_SCAN_TTL_SECONDS
+            created_at = now.isoformat()
+            clean_items = [str(x).strip()[:80] for x in items[:20] if str(x).strip()]
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO pending_bill_scans (
+                        scan_id, merchant, amount, category, purchase_date, items_json,
+                        note, possible_duplicate, duplicate_reason, confidence, status,
+                        created_at, expires_ts
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s, %s)
+                    """,
+                    (
+                        scan_id, merchant, round(float(amount), 2), category, purchase_date,
+                        json.dumps(clean_items), note, bool(possible_duplicate),
+                        duplicate_reason, float(confidence), created_at, expires_ts,
+                    ),
+                )
+            return {
+                "scan_id": scan_id, "merchant": merchant, "amount": round(float(amount), 2),
+                "category": category, "purchase_date": purchase_date, "items": clean_items,
+                "note": note, "possible_duplicate": bool(possible_duplicate),
+                "duplicate_reason": duplicate_reason, "confidence": round(float(confidence), 2),
+                "status": "pending", "created_at": created_at, "expires_ts": expires_ts,
+            }
+
+    def get_bill_scan(self, scan_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM pending_bill_scans WHERE scan_id = %s", (scan_id,))
+                row = cur.fetchone()
+                if not row:
+                    return None
+                status = row["status"]
+                if status == "pending" and time.time() > float(row["expires_ts"]):
+                    cur.execute("UPDATE pending_bill_scans SET status = 'expired' WHERE scan_id = %s", (scan_id,))
+                    status = "expired"
+                try:
+                    items = json.loads(row["items_json"])
+                except (TypeError, json.JSONDecodeError):
+                    items = []
+                return {
+                    "scan_id": row["scan_id"], "merchant": row["merchant"], "amount": float(row["amount"]),
+                    "category": row["category"], "purchase_date": row["purchase_date"], "items": items,
+                    "note": row["note"], "possible_duplicate": bool(row["possible_duplicate"]),
+                    "duplicate_reason": row["duplicate_reason"], "confidence": float(row["confidence"]),
+                    "status": status, "created_at": row["created_at"], "expires_ts": float(row["expires_ts"]),
+                }
+
+    def update_bill_scan_status(self, scan_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE pending_bill_scans SET status = %s WHERE scan_id = %s", (status, scan_id))
+        return self.get_bill_scan(scan_id)
+
+    def create_user(self, name: str, email: str, password_hash: str) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO users (name, email, password_hash, created_at)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING id, name, email, created_at
+                    """,
+                    (name.strip(), email.strip().lower(), password_hash, now),
+                )
+                row = cur.fetchone()
+                raw_dt = row["created_at"]
+                dt_str = raw_dt.isoformat() if isinstance(raw_dt, datetime) else str(raw_dt)
+                return {"id": str(row["id"]), "name": row["name"], "email": row["email"], "created_at": dt_str}
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, name, email, password_hash, created_at FROM users WHERE LOWER(email) = LOWER(%s)",
+                    (email.strip(),),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                raw_dt = row["created_at"]
+                dt_str = raw_dt.isoformat() if isinstance(raw_dt, datetime) else str(raw_dt)
+                return {"id": str(row["id"]), "name": row["name"], "email": row["email"], "password_hash": row["password_hash"], "created_at": dt_str}
+
 
 def create_storage_backend() -> StorageBackend:
+    database_url = os.environ.get("DATABASE_URL", "").strip()
     is_vercel = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
-    if is_vercel or os.environ.get("ARTHASAATHI_STORAGE", "").lower() == "memory":
+    force_memory = os.environ.get("ARTHASAATHI_STORAGE", "").lower() == "memory"
+
+    if database_url and not force_memory:
+        try:
+            return PostgresStorage(database_url=database_url)
+        except Exception as exc:
+            host = PostgresStorage._safe_host_label(database_url)
+            print(
+                f"[ArthaSaathi DB WARNING] PostgreSQL unavailable ({host}): {type(exc).__name__}. Falling back safely.",
+                flush=True,
+            )
+
+    if is_vercel or force_memory:
         return InMemoryStorage(reason="Vercel Serverless" if is_vercel else "Configured")
     db_path = Path(os.environ.get("ARTHASAATHI_DB_PATH", str(BASE_DIR / "arthasathi.db")))
     try:
@@ -2273,6 +2951,17 @@ class BillConfirmRequest(BaseModel):
     category: Optional[str] = Field(default=None, max_length=40)
 
 
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    email: str = Field(..., min_length=3, max_length=160)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=160)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 @app.exception_handler(Exception)
 async def safe_global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     if isinstance(exc, HTTPException):
@@ -2280,12 +2969,75 @@ async def safe_global_exception_handler(request: Request, exc: Exception) -> JSO
     return JSONResponse(status_code=500, content={"detail": "Unexpected server error occurred. Please try again safely."})
 
 
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if get_session_user(request):
+        return RedirectResponse(url="/", status_code=302)
+    return templates.TemplateResponse(request=request, name="login.html", context={})
+
+
+@app.get("/register", response_class=HTMLResponse)
+async def register_page(request: Request):
+    if get_session_user(request):
+        return RedirectResponse(url="/", status_code=302)
+    return templates.TemplateResponse(request=request, name="register.html", context={})
+
+
+@app.post("/api/auth/register")
+async def register_endpoint(request: Request, payload: RegisterRequest) -> JSONResponse:
+    name = payload.name.strip()
+    email = payload.email.strip().lower()
+    password = payload.password
+    if not name:
+        raise HTTPException(status_code=400, detail="Name enter cheyandi")
+    if "@" not in email or "." not in email:
+        raise HTTPException(status_code=400, detail="Valid email enter cheyandi")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password minimum 6 characters undali")
+    if storage.get_user_by_email(email):
+        raise HTTPException(status_code=409, detail="Ee email already undi, login avvu")
+    try:
+        pw_hash = hash_password(password)
+        user = storage.create_user(name=name, email=email, password_hash=pw_hash)
+    except Exception:
+        raise HTTPException(status_code=409, detail="Ee email already undi, login avvu")
+    resp = JSONResponse(status_code=200, content={"ok": True, "user": {"id": user["id"], "name": user["name"], "email": user["email"]}})
+    _set_session_cookie(resp, request, user)
+    return resp
+
+
+@app.post("/api/auth/login")
+async def login_endpoint(request: Request, payload: LoginRequest) -> JSONResponse:
+    email = payload.email.strip().lower()
+    user = storage.get_user_by_email(email)
+    if not user or not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Password tappu bab")
+    resp = JSONResponse(status_code=200, content={"ok": True, "user": {"id": user["id"], "name": user["name"], "email": user["email"]}})
+    _set_session_cookie(resp, request, user)
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def logout_endpoint() -> JSONResponse:
+    resp = JSONResponse(status_code=200, content={"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
 @app.get("/", response_class=HTMLResponse)
-async def home(request: Request) -> HTMLResponse:
+async def home(request: Request):
+    user = get_session_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=302)
+    tok = current_user_id.set(user["id"])
+    try:
+        snap = build_dashboard_snapshot()
+    finally:
+        current_user_id.reset(tok)
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"initial_dashboard": build_dashboard_snapshot()},
+        context={"initial_dashboard": snap, "current_user": user},
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
@@ -2304,67 +3056,102 @@ async def health() -> Dict[str, Any]:
 
 
 @app.get("/api/dashboard")
-async def get_dashboard() -> Dict[str, Any]:
-    return {"dashboard": build_dashboard_snapshot()}
+async def get_dashboard(request: Request) -> Dict[str, Any]:
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        return {"dashboard": build_dashboard_snapshot(), "user": user}
+    finally:
+        current_user_id.reset(tok)
 
 
 @app.post("/api/chat")
-async def chat_endpoint(payload: ChatRequest) -> Dict[str, Any]:
-    return await process_user_message(message=payload.message, client_request_id=payload.client_request_id)
+async def chat_endpoint(request: Request, payload: ChatRequest) -> Dict[str, Any]:
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        return await process_user_message(message=payload.message, client_request_id=payload.client_request_id)
+    finally:
+        current_user_id.reset(tok)
 
 
 @app.post("/api/approvals/{approval_id}/decision")
-async def approval_decision_endpoint(approval_id: str, payload: ApprovalDecisionRequest) -> Dict[str, Any]:
-    return process_approval_decision(approval_id=approval_id, decision=payload.decision, confirm_over_budget=payload.confirm_over_budget)
+async def approval_decision_endpoint(request: Request, approval_id: str, payload: ApprovalDecisionRequest) -> Dict[str, Any]:
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        return process_approval_decision(approval_id=approval_id, decision=payload.decision, confirm_over_budget=payload.confirm_over_budget)
+    finally:
+        current_user_id.reset(tok)
 
 
 @app.post("/api/expenses/undo")
-async def undo_last_expense_endpoint() -> Dict[str, Any]:
-    timeline = ExecutionTimeline()
-    timeline.add_event("Triggering undo action", "User clicked Undo Last Expense.", result_summary="Intent: DELETE_EXPENSE", duration_ms=0.1)
-    del_res = tool_delete_last_expense()
-    if not del_res["ok"]:
-        timeline.add_event("Calling delete_last_expense()", "Checked active transactions.", status="failed", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
-        raise HTTPException(status_code=404, detail="Ee month lo undo cheyadaniki expenses emi levu.")
-    d = del_res["deleted"]
-    timeline.add_event("Calling delete_last_expense()", f"Deleted TX #{d['id']}.", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
-    upd = tool_budget_status()
-    safe_res = tool_safe_to_spend_today(upd["data"])
-    timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
-    timeline.add_event("Completed successfully", "Dashboard updated after undo.", result_summary="Undo successful", duration_ms=0.1)
-    return {
-        "deleted": d,
-        "reply": f"Undone! Last expense '{d['note']}' ({format_currency(d['amount'])}) delete chesanu 🗑️. Updated balance: {format_currency(upd['data']['remaining_balance'])}.",
-        "execution_events": timeline.events,
-        "total_duration_ms": timeline.total_duration_ms(),
-        "dashboard": build_dashboard_snapshot(),
-    }
+async def undo_last_expense_endpoint(request: Request) -> Dict[str, Any]:
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        timeline = ExecutionTimeline()
+        timeline.add_event("Triggering undo action", "User clicked Undo Last Expense.", result_summary="Intent: DELETE_EXPENSE", duration_ms=0.1)
+        del_res = tool_delete_last_expense()
+        if not del_res["ok"]:
+            timeline.add_event("Calling delete_last_expense()", "Checked active transactions.", status="failed", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
+            raise HTTPException(status_code=404, detail="Ee month lo undo cheyadaniki expenses emi levu.")
+        d = del_res["deleted"]
+        timeline.add_event("Calling delete_last_expense()", f"Deleted TX #{d['id']}.", tool_name="delete_last_expense()", result_summary=del_res["summary"], duration_ms=del_res["duration_ms"])
+        upd = tool_budget_status()
+        safe_res = tool_safe_to_spend_today(upd["data"])
+        timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily allowance.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+        timeline.add_event("Completed successfully", "Dashboard updated after undo.", result_summary="Undo successful", duration_ms=0.1)
+        return {
+            "deleted": d,
+            "reply": f"Undone! Last expense '{d['note']}' ({format_currency(d['amount'])}) delete chesanu 🗑️. Updated balance: {format_currency(upd['data']['remaining_balance'])}.",
+            "execution_events": timeline.events,
+            "total_duration_ms": timeline.total_duration_ms(),
+            "dashboard": build_dashboard_snapshot(),
+        }
+    finally:
+        current_user_id.reset(tok)
 
 
 @app.post("/api/bills/scan")
-async def scan_bill_endpoint(payload: BillScanRequest) -> Dict[str, Any]:
-    return await process_bill_scan(
-        image_base64=payload.image_base64,
-        mime_type=payload.mime_type,
-        filename=payload.filename,
-    )
+async def scan_bill_endpoint(request: Request, payload: BillScanRequest) -> Dict[str, Any]:
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        return await process_bill_scan(
+            image_base64=payload.image_base64,
+            mime_type=payload.mime_type,
+            filename=payload.filename,
+        )
+    finally:
+        current_user_id.reset(tok)
 
 
 @app.post("/api/bills/{scan_id}/confirm")
-async def confirm_bill_endpoint(scan_id: str, payload: BillConfirmRequest) -> Dict[str, Any]:
-    return process_bill_confirmation(
-        scan_id=scan_id,
-        decision=payload.decision,
-        category_override=payload.category,
-    )
+async def confirm_bill_endpoint(request: Request, scan_id: str, payload: BillConfirmRequest) -> Dict[str, Any]:
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        return process_bill_confirmation(
+            scan_id=scan_id,
+            decision=payload.decision,
+            category_override=payload.category,
+        )
+    finally:
+        current_user_id.reset(tok)
 
 
 @app.post("/api/expenses")
-async def direct_expense_endpoint(payload: DirectExpenseRequest) -> Dict[str, Any]:
+async def direct_expense_endpoint(request: Request, payload: DirectExpenseRequest) -> Dict[str, Any]:
     """Protected endpoint: never bypasses > Rs.300 or over-budget approval."""
-    res = tool_add_expense(amount=payload.amount, category=payload.category, note=payload.note)
-    if not res.get("ok"):
-        raise HTTPException(status_code=400, detail=res.get("error", "Invalid expense"))
-    if res.get("requires_approval"):
-        return {"requires_approval": True, "approval_request": res["approval_request"], "dashboard": build_dashboard_snapshot()}
-    return {"requires_approval": False, "transaction": res["transaction"], "dashboard": build_dashboard_snapshot()}
+    user = require_api_user(request)
+    tok = current_user_id.set(user["id"])
+    try:
+        res = tool_add_expense(amount=payload.amount, category=payload.category, note=payload.note)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Invalid expense"))
+        if res.get("requires_approval"):
+            return {"requires_approval": True, "approval_request": res["approval_request"], "dashboard": build_dashboard_snapshot()}
+        return {"requires_approval": False, "transaction": res["transaction"], "dashboard": build_dashboard_snapshot()}
+    finally:
+        current_user_id.reset(tok)
