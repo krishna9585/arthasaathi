@@ -535,6 +535,161 @@
       box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
     }
 
+    .icon-btn {
+      width: 42px;
+      height: 42px;
+      padding: 0;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+      font-size: 17px;
+      flex-shrink: 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .icon-btn:hover:not(:disabled) {
+      background: var(--primary-soft);
+      border-color: #5eead4;
+    }
+
+    .icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .icon-btn.listening {
+      background: var(--danger-soft);
+      border-color: #f87171;
+      color: var(--danger);
+      animation: pulseRing 1.2s ease-in-out infinite;
+    }
+
+    .input-status-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 8px 16px 0;
+      padding: 7px 11px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid #bae6fd;
+      background: #f0f9ff;
+      color: #075985;
+    }
+
+    .input-status-bar.visible { display: flex; }
+    .input-status-bar.listening {
+      border-color: #fca5a5;
+      background: #fef2f2;
+      color: #991b1b;
+    }
+    .input-status-bar.warning {
+      border-color: #fde68a;
+      background: #fffbeb;
+      color: #92400e;
+    }
+
+    .bill-card {
+      margin: 0 16px 14px;
+      border: 2px solid #0284c7;
+      background: #f0f9ff;
+      border-radius: 12px;
+      padding: 13px;
+      box-shadow: var(--shadow-md);
+      animation: fadeSlideIn 0.2s ease;
+    }
+
+    .bill-top {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+
+    .bill-thumb {
+      width: 78px;
+      height: 92px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid #bae6fd;
+      background: #fff;
+      flex-shrink: 0;
+    }
+
+    .bill-details {
+      flex: 1;
+      min-width: 0;
+      font-size: 12.5px;
+    }
+
+    .bill-prompt {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #0c4a6e;
+      margin: 0 0 6px;
+    }
+
+    .bill-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 10px;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+
+    .bill-items-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin: 6px 0;
+    }
+
+    .bill-item-chip {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #fff;
+      border: 1px solid #bae6fd;
+      color: #0369a1;
+    }
+
+    .bill-cat-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .bill-cat-row select {
+      border: 1px solid #7dd3fc;
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-family: inherit;
+      font-size: 12.5px;
+      background: #fff;
+      color: var(--text);
+    }
+
+    .bill-dup-warn {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid #fde68a;
+      background: #fffbeb;
+      color: #92400e;
+      font-size: 12px;
+    }
+
+    @keyframes pulseRing {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.32); }
+      50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); }
+    }
+
     .timeline-list {
       display: flex;
       flex-direction: column;
@@ -706,7 +861,7 @@
     @media (max-width: 560px) {
       .app-shell { padding: 10px; }
       .kpi-grid { grid-template-columns: 1fr; }
-      .approval-grid, .sim-grid { grid-template-columns: 1fr; }
+      .approval-grid, .sim-grid, .bill-meta-grid { grid-template-columns: 1fr; }
       .chat-feed { height: 300px; }
     }
   </style>
@@ -718,7 +873,7 @@
         <div class="brand-mark">₹</div>
         <div>
           <h1 class="brand-title">ArthaSaathi</h1>
-          <p class="brand-sub">AI Budget Assistant for Students • Phase 2 Gemini Planner &amp; Simulator</p>
+          <p class="brand-sub">AI Budget Assistant for Students • Phase 3 Voice &amp; Bill Scan</p>
         </div>
       </div>
 
@@ -780,20 +935,24 @@
         <section class="card">
           <div class="card-header">
             <h2 class="card-title">💬 Tanglish AI Financial Agent</h2>
-            <span class="pill" style="font-size:11px;">Approval Gate: &gt; ₹300</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button class="chip-btn" id="voiceReplyToggle" type="button" onclick="toggleVoiceReply()" style="display:none;" title="Toggle spoken replies">🔇 Voice Off</button>
+              <span class="pill" style="font-size:11px;">Approval Gate: &gt; ₹300</span>
+            </div>
           </div>
 
           <div class="chat-feed" id="chatFeed">
             <div class="msg-row agent">
               <div class="msg-bubble">
-                Namaste! Nenu ArthaSaathi 😊. Ippudu Gemini AI structured planning + What-If simulation kuda ready ga undi!<br /><br />
-                Try: <strong>"lunch ki 150"</strong>, <strong>"Movie ki 500 spend chesthe?"</strong>, or <strong>"Ee nela savings goal complete avuthundha? Friends tho movie ki 400 kharchu cheyacha?"</strong>
+                Namaste! Nenu ArthaSaathi 😊. Ippudu Gemini AI planning + What-If simulation + <strong>🎤 Voice Input</strong> + <strong>📷 Bill Scan</strong> kuda ready!<br /><br />
+                Try: <strong>"lunch ki 150"</strong>, mic button tho matladandi, leda camera button tho bill photo upload cheyandi.
               </div>
-              <div class="msg-meta">ArthaSaathi • Phase 2 Agent</div>
+              <div class="msg-meta">ArthaSaathi • Phase 3 Agent</div>
             </div>
           </div>
 
           <div id="approvalMount"></div>
+          <div id="billScanMount"></div>
 
           <div class="chips-bar" aria-label="Quick examples">
             <button class="chip-btn" type="button" onclick="sendQuickPrompt('lunch ki 150')">lunch ki 150</button>
@@ -805,17 +964,25 @@
             <button class="chip-btn" type="button" onclick="sendQuickPrompt('last expense delete chey')">last expense delete chey</button>
           </div>
 
-          <form class="composer" id="chatForm" onsubmit="handleChatSubmit(event)">
+          <div class="input-status-bar" id="inputStatusBar">
+            <span id="inputStatusText"></span>
+            <button class="chip-btn" id="inputStatusAction" type="button" style="display:none;padding:2px 8px;font-size:11px;">Stop</button>
+          </div>
+
+          <div class="composer" id="chatForm" role="group" aria-label="Message composer">
             <input
               id="chatInput"
               type="text"
               maxlength="500"
-              placeholder="Ask in Tanglish, Telugu, or English... e.g. 'Movie ki 500 spend chesthe?'"
+              placeholder="Type, speak 🎤, or scan bill 📷... e.g. 'lunch ki 150'"
               autocomplete="off"
-              required
+              onkeydown="handleChatInputKeydown(event)"
             />
-            <button class="btn btn-primary" id="sendBtn" type="submit">Send</button>
-          </form>
+            <button class="icon-btn" id="micBtn" type="button" onclick="window.ArthaSaathiVoice && window.ArthaSaathiVoice.toggleVoiceInput(event)" title="Voice input (te-IN / en-IN)" aria-label="Voice input">🎤</button>
+            <input id="billFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" style="display:none;" onchange="handleBillFileSelect(event)" />
+            <button class="icon-btn" id="billUploadBtn" type="button" onclick="triggerBillUpload()" title="Scan bill photo with Gemini Vision" aria-label="Upload bill photo">📷</button>
+            <button class="btn btn-primary" id="sendBtn" type="button" onclick="handleManualSendClick(event)">Send</button>
+          </div>
         </section>
 
         <section class="card">
@@ -1306,9 +1473,293 @@
       isBusy = busy;
       document.getElementById("sendBtn").disabled = busy;
       document.getElementById("chatInput").disabled = busy;
+      const micBtn = document.getElementById("micBtn");
+      const billBtn = document.getElementById("billUploadBtn");
+      if (micBtn) micBtn.disabled = busy;
+      if (billBtn) billBtn.disabled = busy;
       const hasTx = Boolean(currentDashboard && currentDashboard.last_expense);
       document.getElementById("undoHeaderBtn").disabled = busy || !hasTx;
       document.getElementById("undoCardBtn").disabled = busy || !hasTx;
+    }
+
+    // ========================================================================
+    // Phase 3: Voice Input helper hooks (logic lives in /static/voice.js?v=3)
+    // ========================================================================
+    window.isAppBusy = () => isBusy;
+    let voiceReplyEnabled = false;
+    let currentBillPreviewUrl = null;
+
+    if ("speechSynthesis" in window) {
+      const vrBtn = document.getElementById("voiceReplyToggle");
+      if (vrBtn) vrBtn.style.display = "inline-flex";
+    }
+
+    function toggleVoiceReply() {
+      voiceReplyEnabled = !voiceReplyEnabled;
+      const vrBtn = document.getElementById("voiceReplyToggle");
+      if (vrBtn) {
+        vrBtn.textContent = voiceReplyEnabled ? "🔊 Voice On" : "🔇 Voice Off";
+      }
+      if (!voiceReplyEnabled && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    }
+
+    function speakReply(text) {
+      if (!voiceReplyEnabled || !("speechSynthesis" in window) || !text) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(String(text).replace(/[₹✅🗑️⚠️💡🔮]/g, ""));
+        utter.lang = "en-IN";
+        utter.rate = 1.0;
+        window.speechSynthesis.speak(utter);
+      } catch (_) {}
+    }
+
+    function showStatusBar(text, variant = "", actionLabel = null, onAction = null) {
+      const bar = document.getElementById("inputStatusBar");
+      const label = document.getElementById("inputStatusText");
+      const btn = document.getElementById("inputStatusAction");
+      if (!bar || !label || !btn) return;
+      label.textContent = text;
+      bar.className = "input-status-bar visible" + (variant ? " " + variant : "");
+      if (actionLabel && onAction) {
+        btn.textContent = actionLabel;
+        btn.onclick = onAction;
+        btn.style.display = "inline-flex";
+      } else {
+        btn.style.display = "none";
+        btn.onclick = null;
+      }
+    }
+
+    function hideStatusBar() {
+      const bar = document.getElementById("inputStatusBar");
+      if (bar) bar.className = "input-status-bar";
+    }
+
+    window.showStatusBar = showStatusBar;
+    window.hideStatusBar = hideStatusBar;
+    window.appendChatMessage = appendChatMessage;
+
+    // ========================================================================
+    // Phase 3: Bill Photo Scanner (Preview -> Gemini Vision -> Confirm -> >₹300 Gate)
+    // ========================================================================
+    const BILL_CATEGORIES = ["Food", "Travel", "Entertainment", "Education", "Shopping", "Bills & Recharge", "Health", "Other"];
+
+    function triggerBillUpload() {
+      if (isBusy) return;
+      const fileInput = document.getElementById("billFileInput");
+      if (fileInput) {
+        fileInput.value = "";
+        fileInput.click();
+      }
+    }
+
+    function clearBillScanCard() {
+      const mount = document.getElementById("billScanMount");
+      if (mount) mount.innerHTML = "";
+    }
+
+    function renderBillScanningPreview(previewUrl, filename) {
+      const mount = document.getElementById("billScanMount");
+      mount.innerHTML = `
+        <div class="bill-card">
+          <div class="bill-top">
+            <img class="bill-thumb" src="${escapeHtml(previewUrl)}" alt="Bill preview" />
+            <div class="bill-details">
+              <p class="bill-prompt">Scanning bill photo...</p>
+              <div style="color:var(--text-muted);font-size:12px;">
+                ${escapeHtml(filename || "receipt.jpg")} — Gemini Vision tho amount, shop name &amp; items read chesthunnam...
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBillConfirmationCard(scan, previewUrl) {
+      const mount = document.getElementById("billScanMount");
+      const safeId = escapeHtml(scan.scan_id);
+      const itemsHtml = (scan.items && scan.items.length)
+        ? `<div class="bill-items-wrap">${scan.items.map((it) => `<span class="bill-item-chip">${escapeHtml(it)}</span>`).join("")}</div>`
+        : `<div style="font-size:12px;color:var(--text-muted);">Items separately list avvaledu.</div>`;
+
+      const catOptions = BILL_CATEGORIES.map(
+        (cat) => `<option value="${escapeHtml(cat)}" ${cat === scan.category ? "selected" : ""}>${escapeHtml(cat)}</option>`
+      ).join("");
+
+      mount.innerHTML = `
+        <div class="bill-card" id="activeBillCard">
+          <div class="bill-top">
+            ${previewUrl ? `<img class="bill-thumb" src="${escapeHtml(previewUrl)}" alt="Scanned bill preview" />` : ""}
+            <div class="bill-details">
+              <p class="bill-prompt" id="billPromptText">Bill lo ${formatINR(scan.amount)} kanipinchindi, ${escapeHtml(scan.category)} ga add cheyana?</p>
+              <div class="bill-meta-grid">
+                <div><strong>Shop:</strong> ${escapeHtml(scan.merchant || "Not detected")}</div>
+                <div><strong>Date:</strong> ${escapeHtml(scan.purchase_date || "Today")}</div>
+                <div><strong>Total:</strong> ${formatINR(scan.amount)}</div>
+                <div><strong>Confidence:</strong> ${Math.round((scan.confidence || 0) * 100)}%</div>
+              </div>
+              ${itemsHtml}
+              <div class="bill-cat-row">
+                <label for="billCategorySelect">Category:</label>
+                <select id="billCategorySelect" onchange="updateBillPromptLabel(${Number(scan.amount)})">
+                  ${catOptions}
+                </select>
+              </div>
+              ${
+                scan.possible_duplicate
+                  ? `<div class="bill-dup-warn">⚠️ <strong>Possible Duplicate:</strong> ${escapeHtml(scan.duplicate_reason || "Similar expense already undi.")}</div>`
+                  : ""
+              }
+            </div>
+          </div>
+          <div class="approval-actions" style="margin-top:10px;">
+            <button class="btn btn-secondary" type="button" onclick="submitBillDecision('${safeId}', 'cancel')">Cancel</button>
+            <button class="btn btn-primary" type="button" onclick="submitBillDecision('${safeId}', 'confirm')">Confirm</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function updateBillPromptLabel(amount) {
+      const sel = document.getElementById("billCategorySelect");
+      const promptEl = document.getElementById("billPromptText");
+      if (sel && promptEl) {
+        promptEl.textContent = `Bill lo ${formatINR(amount)} kanipinchindi, ${sel.value} ga add cheyana?`;
+      }
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("file_read_failed"));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleBillFileSelect(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file || isBusy) return;
+
+      const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif"];
+      const mimeType = (file.type || "").toLowerCase();
+      if (mimeType && !allowed.includes(mimeType)) {
+        appendChatMessage("agent", "Unsupported image format! JPG, PNG, WebP, or HEIC bill photo upload cheyandi.", "ArthaSaathi • Bill Scan");
+        return;
+      }
+      if (file.size > 3 * 1024 * 1024) {
+        appendChatMessage("agent", "Bill photo 3 MB kanna chinna size lo upload cheyandi.", "ArthaSaathi • Bill Scan");
+        return;
+      }
+
+      if (window.ArthaSaathiVoice && window.ArthaSaathiVoice.isListening()) {
+        window.ArthaSaathiVoice.stopVoiceInput(true);
+      }
+      setBusy(true);
+      showStatusBar("Scanning bill photo with Gemini Vision...", "");
+
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        currentBillPreviewUrl = dataUrl;
+        renderBillScanningPreview(dataUrl, file.name);
+        const commaIdx = dataUrl.indexOf(",");
+        const b64Payload = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+
+        const res = await fetch("/api/bills/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            image_base64: b64Payload,
+            mime_type: mimeType || "image/jpeg",
+            filename: file.name || "bill.jpg",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          clearBillScanCard();
+          appendChatMessage("agent", data.detail || "Bill scan fail ayindi. Amount type cheyandi.", "ArthaSaathi • Bill Scan");
+          return;
+        }
+
+        updateDashboardState(data.dashboard);
+        renderTimelineProgressive(data.execution_events, data.total_duration_ms, "BILL_SCAN");
+
+        if (!data.ok || !data.bill_scan) {
+          // Keep thumbnail visible with clear dismiss button so user can read the amount themselves
+          const mount = document.getElementById("billScanMount");
+          mount.innerHTML = `
+            <div class="bill-card" style="border-color:#f59e0b;background:#fffbeb;">
+              <div class="bill-top">
+                <img class="bill-thumb" src="${escapeHtml(currentBillPreviewUrl)}" alt="Uploaded bill preview" />
+                <div class="bill-details">
+                  <p class="bill-prompt" style="color:#92400e;">${escapeHtml(data.reply || "Bill clear ga ledhu, amount type chey")}</p>
+                  <button class="btn btn-secondary" type="button" onclick="clearBillScanCard()" style="padding:5px 10px;font-size:12px;">Dismiss Preview</button>
+                </div>
+              </div>
+            </div>
+          `;
+          appendChatMessage("agent", data.reply || "Bill clear ga ledhu, amount type chey", "ArthaSaathi • Bill Scan");
+          speakReply(data.reply);
+          return;
+        }
+
+        appendChatMessage("agent", data.reply, `ArthaSaathi • Bill Scan (${data.total_duration_ms} ms)`);
+        speakReply(data.reply);
+        renderBillConfirmationCard(data.bill_scan, currentBillPreviewUrl);
+      } catch (err) {
+        clearBillScanCard();
+        appendChatMessage("agent", "Bill upload chesetappudu network error vachindi. Malli try cheyandi.", "ArthaSaathi • Error");
+      } finally {
+        hideStatusBar();
+        setBusy(false);
+      }
+    }
+
+    async function submitBillDecision(scanId, decision) {
+      if (isBusy) return;
+      const sel = document.getElementById("billCategorySelect");
+      const category = sel ? sel.value : null;
+      setBusy(true);
+
+      try {
+        const res = await fetch(`/api/bills/${encodeURIComponent(scanId)}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision, category }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appendChatMessage("agent", data.detail || "Bill confirmation failed.", "ArthaSaathi • Bill Scan");
+          if (res.status === 404 || res.status === 409 || res.status === 410) {
+            clearBillScanCard();
+          }
+          return;
+        }
+
+        clearBillScanCard();
+        currentBillPreviewUrl = null;
+        appendChatMessage(
+          "agent",
+          data.reply,
+          `ArthaSaathi • BILL_${decision.toUpperCase()} (${data.total_duration_ms} ms)`,
+          null,
+          data.proactive_alerts || []
+        );
+        speakReply(data.reply);
+
+        if (data.status === "requires_approval" && data.approval_request) {
+          renderApprovalCard(data.approval_request);
+        }
+        updateDashboardState(data.dashboard);
+        renderTimelineProgressive(data.execution_events, data.total_duration_ms, `BILL_${decision.toUpperCase()}`);
+      } catch (err) {
+        appendChatMessage("agent", "Bill confirm chesetappudu network error vachindi.", "ArthaSaathi • Error");
+      } finally {
+        setBusy(false);
+      }
     }
 
     function sendQuickPrompt(text) {
@@ -1317,8 +1768,19 @@
       sendMessageText(text);
     }
 
-    function handleChatSubmit(event) {
+    function handleManualSendClick(event) {
+      if (event && !event.isTrusted) return;
+      const input = document.getElementById("chatInput");
+      const text = input.value.trim();
+      if (!text || isBusy) return;
+      sendMessageText(text);
+    }
+
+    function handleChatInputKeydown(event) {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
       event.preventDefault();
+      if (!event.isTrusted) return;
+      if (window.ArthaSaathiVoice && window.ArthaSaathiVoice.isInPostVoiceCooldown()) return;
       const input = document.getElementById("chatInput");
       const text = input.value.trim();
       if (!text || isBusy) return;
@@ -1326,8 +1788,12 @@
     }
 
     async function sendMessageText(text) {
+      if (window.ArthaSaathiVoice && window.ArthaSaathiVoice.isListening()) {
+        window.ArthaSaathiVoice.stopVoiceInput(true);
+      }
       const input = document.getElementById("chatInput");
       input.value = "";
+      hideStatusBar();
       appendChatMessage("user", text, "You");
       setBusy(true);
 
@@ -1359,6 +1825,7 @@
           data.simulation || null,
           data.proactive_alerts || []
         );
+        speakReply(data.reply);
         renderApprovalCard(data.approval_request || null);
         updateDashboardState(data.dashboard);
         renderTimelineProgressive(data.execution_events, data.total_duration_ms, data.intent);
@@ -1441,5 +1908,6 @@
 
     updateDashboardState(INITIAL_DASHBOARD);
   </script>
+  <script src="/static/voice.js?v=3"></script>
 </body>
 </html>

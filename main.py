@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import calendar
 import json
 import os
@@ -18,6 +20,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -28,6 +31,54 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
+STATIC_DIR = BASE_DIR / "static"
+
+
+def _load_local_env_file(env_path: Path) -> None:
+    """
+    Safely load key=value pairs from a local .env file WITHOUT overriding
+    existing non-empty terminal/platform environment variables.
+    Empty values in .env are ignored so they can never clobber real keys.
+    """
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
+                val = val[1:-1].strip()
+            if not key or not val:
+                continue
+            if not os.environ.get(key, "").strip():
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
+_load_local_env_file(BASE_DIR / ".env")
+
+
+def get_gemini_api_key() -> str:
+    """Read Gemini API key from GEMINI_API_KEY or GOOGLE_API_KEY env var only."""
+    return (
+        os.environ.get("GEMINI_API_KEY", "").strip()
+        or os.environ.get("GOOGLE_API_KEY", "").strip()
+    )
+
+
+def get_gemini_key_source() -> str:
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return "GEMINI_API_KEY"
+    if os.environ.get("GOOGLE_API_KEY", "").strip():
+        return "GOOGLE_API_KEY"
+    return "none"
 DEFAULT_MONTHLY_BUDGET = 5000.0
 DEFAULT_SAVINGS_GOAL_NAME = "Monthly Student Savings"
 DEFAULT_SAVINGS_GOAL_TARGET = 1500.0
@@ -35,7 +86,17 @@ APPROVAL_THRESHOLD_RS = 300.0
 APPROVAL_TTL_SECONDS = 600
 DUPLICATE_WINDOW_SECONDS = 3.0
 GEMINI_TIMEOUT_SECONDS = 8.0
+GEMINI_VISION_TIMEOUT_SECONDS = 15.0
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+BILL_SCAN_TTL_SECONDS = 600
+MAX_BILL_IMAGE_BYTES = 3 * 1024 * 1024  # 3 MB decoded (safe for Vercel 4.5 MB JSON body limit)
+ALLOWED_BILL_MIME_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+}
 IST = timezone(timedelta(hours=5, minutes=30))
 
 CATEGORIES = [
@@ -178,6 +239,12 @@ class StorageBackend(ABC):
     def mark_alerts_seen(self, alert_keys: List[str]) -> List[str]: ...
     @abstractmethod
     def log_audit(self, action: str, expense_id: Optional[int], details: str) -> None: ...
+    @abstractmethod
+    def create_bill_scan(self, merchant: Optional[str], amount: float, category: str, purchase_date: Optional[str], items: List[str], note: str, possible_duplicate: bool, duplicate_reason: Optional[str], confidence: float) -> Dict[str, Any]: ...
+    @abstractmethod
+    def get_bill_scan(self, scan_id: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def update_bill_scan_status(self, scan_id: str, status: str) -> Optional[Dict[str, Any]]: ...
 
 
 class SQLiteStorage(StorageBackend):
@@ -252,6 +319,25 @@ class SQLiteStorage(StorageBackend):
                 CREATE TABLE IF NOT EXISTS audit_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL,
                     expense_id INTEGER, details TEXT NOT NULL, created_at TEXT NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_bill_scans (
+                    scan_id TEXT PRIMARY KEY,
+                    merchant TEXT,
+                    amount REAL NOT NULL,
+                    category TEXT NOT NULL,
+                    purchase_date TEXT,
+                    items_json TEXT NOT NULL,
+                    note TEXT NOT NULL,
+                    possible_duplicate INTEGER NOT NULL DEFAULT 0,
+                    duplicate_reason TEXT,
+                    confidence REAL NOT NULL DEFAULT 0.0,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_ts REAL NOT NULL
                 )
                 """
             )
@@ -399,6 +485,61 @@ class SQLiteStorage(StorageBackend):
         with self._lock, self._conn() as conn:
             conn.execute("INSERT INTO audit_log (action, expense_id, details, created_at) VALUES (?, ?, ?, ?)", (action, expense_id, details, now_ist().isoformat()))
 
+    def create_bill_scan(self, merchant: Optional[str], amount: float, category: str, purchase_date: Optional[str], items: List[str], note: str, possible_duplicate: bool, duplicate_reason: Optional[str], confidence: float) -> Dict[str, Any]:
+        with self._lock, self._conn() as conn:
+            now = now_ist()
+            scan_id = f"bill_{uuid.uuid4().hex[:12]}"
+            expires_ts = time.time() + BILL_SCAN_TTL_SECONDS
+            created_at = now.isoformat()
+            clean_items = [str(x).strip()[:80] for x in items[:20] if str(x).strip()]
+            conn.execute(
+                """
+                INSERT INTO pending_bill_scans (
+                    scan_id, merchant, amount, category, purchase_date, items_json,
+                    note, possible_duplicate, duplicate_reason, confidence, status,
+                    created_at, expires_ts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (
+                    scan_id, merchant, round(float(amount), 2), category, purchase_date,
+                    json.dumps(clean_items), note, 1 if possible_duplicate else 0,
+                    duplicate_reason, float(confidence), created_at, expires_ts,
+                ),
+            )
+            return {
+                "scan_id": scan_id, "merchant": merchant, "amount": round(float(amount), 2),
+                "category": category, "purchase_date": purchase_date, "items": clean_items,
+                "note": note, "possible_duplicate": possible_duplicate,
+                "duplicate_reason": duplicate_reason, "confidence": round(float(confidence), 2),
+                "status": "pending", "created_at": created_at, "expires_ts": expires_ts,
+            }
+
+    def get_bill_scan(self, scan_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            row = conn.execute("SELECT * FROM pending_bill_scans WHERE scan_id = ?", (scan_id,)).fetchone()
+            if not row:
+                return None
+            status = row["status"]
+            if status == "pending" and time.time() > float(row["expires_ts"]):
+                conn.execute("UPDATE pending_bill_scans SET status = 'expired' WHERE scan_id = ?", (scan_id,))
+                status = "expired"
+            try:
+                items = json.loads(row["items_json"])
+            except (TypeError, json.JSONDecodeError):
+                items = []
+            return {
+                "scan_id": row["scan_id"], "merchant": row["merchant"], "amount": float(row["amount"]),
+                "category": row["category"], "purchase_date": row["purchase_date"], "items": items,
+                "note": row["note"], "possible_duplicate": bool(row["possible_duplicate"]),
+                "duplicate_reason": row["duplicate_reason"], "confidence": float(row["confidence"]),
+                "status": status, "created_at": row["created_at"], "expires_ts": float(row["expires_ts"]),
+            }
+
+    def update_bill_scan_status(self, scan_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn() as conn:
+            conn.execute("UPDATE pending_bill_scans SET status = ? WHERE scan_id = ?", (status, scan_id))
+        return self.get_bill_scan(scan_id)
+
 
 class InMemoryStorage(StorageBackend):
     """Thread-safe ephemeral in-memory storage fallback for serverless deployments (e.g., Vercel)."""
@@ -411,6 +552,7 @@ class InMemoryStorage(StorageBackend):
         self._next_id = 1
         self._expenses: List[Dict[str, Any]] = []
         self._approvals: Dict[str, Dict[str, Any]] = {}
+        self._bill_scans: Dict[str, Dict[str, Any]] = {}
         self._audit_log: List[Dict[str, Any]] = []
         self._request_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._seen_alerts: set[str] = set()
@@ -540,6 +682,39 @@ class InMemoryStorage(StorageBackend):
     def log_audit(self, action: str, expense_id: Optional[int], details: str) -> None:
         with self._lock:
             self._audit_log.append({"action": action, "expense_id": expense_id, "details": details, "created_at": now_ist().isoformat()})
+
+    def create_bill_scan(self, merchant: Optional[str], amount: float, category: str, purchase_date: Optional[str], items: List[str], note: str, possible_duplicate: bool, duplicate_reason: Optional[str], confidence: float) -> Dict[str, Any]:
+        with self._lock:
+            now = now_ist()
+            scan_id = f"bill_{uuid.uuid4().hex[:12]}"
+            clean_items = [str(x).strip()[:80] for x in items[:20] if str(x).strip()]
+            item = {
+                "scan_id": scan_id, "merchant": merchant, "amount": round(float(amount), 2),
+                "category": category, "purchase_date": purchase_date, "items": clean_items,
+                "note": note, "possible_duplicate": possible_duplicate,
+                "duplicate_reason": duplicate_reason, "confidence": round(float(confidence), 2),
+                "status": "pending", "created_at": now.isoformat(),
+                "expires_ts": time.time() + BILL_SCAN_TTL_SECONDS,
+            }
+            self._bill_scans[scan_id] = item
+            return dict(item)
+
+    def get_bill_scan(self, scan_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._bill_scans.get(scan_id)
+            if not item:
+                return None
+            if item["status"] == "pending" and time.time() > item["expires_ts"]:
+                item["status"] = "expired"
+            return dict(item)
+
+    def update_bill_scan_status(self, scan_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = self._bill_scans.get(scan_id)
+            if not item:
+                return None
+            item["status"] = status
+            return dict(item)
 
 
 def create_storage_backend() -> StorageBackend:
@@ -1003,11 +1178,13 @@ def _record_gemini_status(state: str, model: Optional[str], last_error: Optional
 
 
 def get_gemini_status() -> Dict[str, Any]:
-    configured = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    configured = bool(get_gemini_api_key())
     model = current_gemini_model()
+    key_source = get_gemini_key_source()
     if not configured:
         return {
             "configured": False,
+            "key_source": key_source,
             "model": model,
             "state": "unconfigured",
             "last_error": None,
@@ -1018,6 +1195,7 @@ def get_gemini_status() -> Dict[str, Any]:
         last_model = _gemini_runtime_state["last_model"] or model
     return {
         "configured": True,
+        "key_source": key_source,
         "model": last_model,
         "state": state,  # "untested" | "active" | "fallback"
         "last_error": last_error,
@@ -1179,7 +1357,7 @@ def _normalize_gemini_plan(plan: AgentPlan, raw_message: str) -> AgentPlan:
 
 
 async def call_gemini_planner(message: str, context_summary: Dict[str, Any]) -> Tuple[Optional[AgentPlan], Optional[str]]:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = get_gemini_api_key()
     if not api_key:
         _record_gemini_status("untested", current_gemini_model(), None)
         return None, "missing_api_key"
@@ -1660,12 +1838,405 @@ def process_approval_decision(approval_id: str, decision: str, confirm_over_budg
 
 
 # ==============================================================================
+# Bill Photo Scanner (Phase 3: Gemini Vision with Safe Validation)
+# ==============================================================================
+
+GEMINI_BILL_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "merchant": {"type": "STRING", "nullable": True},
+        "total_amount": {"type": "NUMBER", "nullable": True},
+        "purchase_date": {"type": "STRING", "nullable": True},
+        "items": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "category": {"type": "STRING", "enum": CATEGORIES, "nullable": True},
+        "confidence": {"type": "NUMBER"},
+    },
+    "required": ["items", "confidence"],
+}
+
+GEMINI_BILL_PROMPT = """
+You are a receipt/bill extraction assistant for an Indian student budget app (ArthaSaathi).
+Inspect this bill/receipt photo carefully and extract ONLY clearly visible facts as JSON:
+- merchant: shop/restaurant/store name (null if unreadable)
+- total_amount: final payable TOTAL amount in INR as a positive number (look for Grand Total, Net Payable, Total, Bill Amount, Amount Paid). If no clear total amount is visible, return null. Never guess!
+- purchase_date: date shown on bill as text (null if not visible)
+- items: short list of item names seen on the receipt (empty list if unreadable)
+- category: best matching student category from the enum based on shop name & items
+- confidence: 0.0 to 1.0 extraction confidence
+""".strip()
+
+
+def _normalize_bill_mime(mime_type: str) -> str:
+    clean = (mime_type or "").split(";")[0].strip().lower()
+    if clean == "image/jpg":
+        return "image/jpeg"
+    return clean
+
+
+def _validate_image_bytes(raw_bytes: bytes, mime_type: str) -> Optional[str]:
+    if not raw_bytes:
+        return "Empty image file received."
+    if len(raw_bytes) > MAX_BILL_IMAGE_BYTES:
+        return "Bill photo 3 MB kanna chinna size lo upload cheyandi."
+    if mime_type == "image/jpeg" and not raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "Invalid JPEG image data."
+    if mime_type == "image/png" and not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "Invalid PNG image data."
+    if mime_type == "image/webp" and not (len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"):
+        return "Invalid WebP image data."
+    return None
+
+
+def _detect_duplicate_bill(amount: float, merchant: Optional[str]) -> Tuple[bool, Optional[str]]:
+    expenses = storage.list_expenses(month_key=current_month_key(), limit=200)
+    merchant_low = (merchant or "").strip().lower()
+    for tx in expenses:
+        if abs(float(tx["amount"]) - float(amount)) < 0.01:
+            tx_text = f"{tx.get('merchant') or ''} {tx.get('note') or ''}".lower()
+            if merchant_low and (merchant_low in tx_text or any(tok in tx_text for tok in merchant_low.split() if len(tok) >= 4)):
+                return True, f"Same amount {format_currency(amount)} already logged as TX #{tx['id']} ('{tx['note']}')."
+            return True, f"Oka similar {format_currency(amount)} transaction already undi (TX #{tx['id']}: '{tx['note']}')."
+    return False, None
+
+
+async def call_gemini_bill_scanner(clean_b64: str, mime_type: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    api_key = get_gemini_api_key()
+    if not api_key:
+        _record_gemini_status("untested", current_gemini_model(), None)
+        return None, "missing_api_key"
+
+    model = current_gemini_model()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": GEMINI_BILL_PROMPT},
+                    {"inline_data": {"mime_type": mime_type, "data": clean_b64}},
+                ],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 1024,
+            "responseMimeType": "application/json",
+            "responseSchema": GEMINI_BILL_SCHEMA,
+        },
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=GEMINI_VISION_TIMEOUT_SECONDS) as client:
+            resp = await client.post(
+                url,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                json=body,
+            )
+    except httpx.TimeoutException as exc:
+        _record_gemini_status("fallback", model, "timeout")
+        _log_gemini_error(model, "vision_timeout", repr(exc), api_key)
+        return None, "timeout"
+    except httpx.RequestError as exc:
+        _record_gemini_status("fallback", model, "network_error")
+        _log_gemini_error(model, "vision_network_error", repr(exc), api_key)
+        return None, "network_error"
+
+    if resp.status_code == 429:
+        _record_gemini_status("fallback", model, "rate_limit")
+        _log_gemini_error(model, "vision_rate_limit", f"HTTP 429: {resp.text}", api_key)
+        return None, "rate_limit"
+    if resp.status_code in (401, 403):
+        _record_gemini_status("fallback", model, "invalid_api_key")
+        _log_gemini_error(model, "vision_invalid_api_key", f"HTTP {resp.status_code}: {resp.text}", api_key)
+        return None, "invalid_api_key"
+    if resp.status_code >= 400:
+        reason = f"http_{resp.status_code}"
+        _record_gemini_status("fallback", model, reason)
+        _log_gemini_error(model, f"vision_{reason}", f"HTTP {resp.status_code}: {resp.text}", api_key)
+        return None, reason
+
+    try:
+        raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text).strip()
+        parsed = json.loads(raw_text)
+        _record_gemini_status("active", model, None)
+        return parsed, None
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        _record_gemini_status("fallback", model, "invalid_json")
+        _log_gemini_error(model, "vision_invalid_json", f"{type(exc).__name__}: {exc}", api_key)
+        return None, "invalid_json"
+
+
+async def process_bill_scan(image_base64: str, mime_type: str, filename: Optional[str] = None) -> Dict[str, Any]:
+    timeline = ExecutionTimeline()
+    t0 = time.perf_counter()
+
+    norm_mime = _normalize_bill_mime(mime_type)
+    if norm_mime not in ALLOWED_BILL_MIME_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image format. JPG, PNG, WebP, or HEIC bill photo upload cheyandi.",
+        )
+
+    raw_b64 = (image_base64 or "").strip()
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1].strip()
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="Bill photo data empty ga undi.")
+
+    try:
+        decoded = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid bill image encoding.")
+
+    img_err = _validate_image_bytes(decoded, norm_mime)
+    if img_err:
+        raise HTTPException(status_code=400, detail=img_err)
+
+    size_kb = round(len(decoded) / 1024.0, 1)
+    timeline.add_event(
+        "Validating bill photo",
+        f"Verified {norm_mime} receipt ({size_kb} KB).",
+        tool_name="validate_bill_image()",
+        result_summary=f"Accepted {filename or 'receipt'} ({size_kb} KB)",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+    )
+
+    t_vis = time.perf_counter()
+    extracted, err_reason = await call_gemini_bill_scanner(raw_b64, norm_mime)
+    if extracted is None:
+        timeline.add_event(
+            "Scanning bill (Gemini Vision)",
+            f"Bill extraction failed ({err_reason}); no expense added.",
+            status="failed",
+            tool_name="gemini_bill_scanner",
+            result_summary=f"Error: {err_reason}",
+            duration_ms=(time.perf_counter() - t_vis) * 1000.0,
+        )
+        msg = (
+            "Bill scan ipudu available ledhu — GEMINI_API_KEY set cheyandi, lekapothe amount chat lo type cheyandi."
+            if err_reason == "missing_api_key"
+            else f"Bill scan fail ayindi ({err_reason}). Amount clear ga type cheyandi."
+        )
+        return {
+            "ok": False,
+            "error_code": err_reason,
+            "reply": msg,
+            "bill_scan": None,
+            "execution_events": timeline.events,
+            "total_duration_ms": timeline.total_duration_ms(),
+            "dashboard": build_dashboard_snapshot(),
+        }
+
+    raw_amount = extracted.get("total_amount")
+    try:
+        amount = float(raw_amount) if raw_amount is not None else 0.0
+    except (TypeError, ValueError):
+        amount = 0.0
+
+    merchant = str(extracted.get("merchant") or "").strip()[:80] or None
+    purchase_date = str(extracted.get("purchase_date") or "").strip()[:40] or None
+    raw_items = extracted.get("items") if isinstance(extracted.get("items"), list) else []
+    items = [str(it).strip()[:80] for it in raw_items if str(it).strip()][:20]
+    try:
+        confidence = min(1.0, max(0.0, float(extracted.get("confidence", 0.5))))
+    except (TypeError, ValueError):
+        confidence = 0.5
+
+    if amount <= 0 or amount > 1_000_000:
+        timeline.add_event(
+            "Scanning bill (Gemini Vision)",
+            "Receipt processed, but no valid total amount was detected.",
+            status="failed",
+            tool_name="gemini_bill_scanner",
+            result_summary="Total amount unreadable / missing",
+            duration_ms=(time.perf_counter() - t_vis) * 1000.0,
+        )
+        return {
+            "ok": False,
+            "error_code": "amount_not_found",
+            "reply": "Bill clear ga ledhu, amount type chey.",
+            "bill_scan": None,
+            "execution_events": timeline.events,
+            "total_duration_ms": timeline.total_duration_ms(),
+            "dashboard": build_dashboard_snapshot(),
+        }
+
+    raw_cat = str(extracted.get("category") or "").strip()
+    category = next((c for c in CATEGORIES if c.lower() == raw_cat.lower()), "")
+    if not category or category == "Other":
+        inferred = infer_category(f"{merchant or ''} {' '.join(items)}".lower())
+        category = inferred if inferred != "Other" else (category or "Other")
+
+    note_parts = []
+    if merchant:
+        note_parts.append(merchant)
+    if items:
+        note_parts.append(", ".join(items[:2]))
+    note = (" — ".join(note_parts) if note_parts else f"Scanned bill ({category})")[:120]
+
+    possible_dup, dup_reason = _detect_duplicate_bill(amount, merchant)
+    scan_record = storage.create_bill_scan(
+        merchant=merchant,
+        amount=amount,
+        category=category,
+        purchase_date=purchase_date,
+        items=items,
+        note=note,
+        possible_duplicate=possible_dup,
+        duplicate_reason=dup_reason,
+        confidence=confidence,
+    )
+
+    timeline.add_event(
+        "Scanning bill (Gemini Vision)",
+        "Extracted receipt merchant, total amount, items, and category.",
+        tool_name="gemini_bill_scanner",
+        result_summary=f"{merchant or 'Unknown Shop'} | {format_currency(amount)} | {category}",
+        duration_ms=(time.perf_counter() - t_vis) * 1000.0,
+    )
+    timeline.add_event(
+        "Waiting for bill confirmation",
+        "Database untouched. Showing confirmation card before adding expense.",
+        status="waiting_approval",
+        result_summary=(
+            f"Proposed {format_currency(amount)} ({category})"
+            + (" • Possible duplicate!" if possible_dup else "")
+        ),
+        duration_ms=0.2,
+    )
+
+    reply = f"Bill lo {format_currency(amount)} kanipinchindi, {category} ga add cheyana?"
+    return {
+        "ok": True,
+        "reply": reply,
+        "bill_scan": scan_record,
+        "execution_events": timeline.events,
+        "total_duration_ms": timeline.total_duration_ms(),
+        "dashboard": build_dashboard_snapshot(),
+    }
+
+
+def process_bill_confirmation(scan_id: str, decision: str, category_override: Optional[str] = None) -> Dict[str, Any]:
+    timeline = ExecutionTimeline()
+    t0 = time.perf_counter()
+    scan = storage.get_bill_scan(scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Bill scan proposal not found.")
+
+    timeline.add_event(
+        "Validating bill scan",
+        f"Checked scan {scan_id} status and expiry.",
+        tool_name="get_bill_scan()",
+        result_summary=f"Status: {scan['status']} | Amount: {format_currency(scan['amount'])}",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+    )
+    if scan["status"] == "expired":
+        raise HTTPException(status_code=410, detail="Ee bill scan expire ayindi (10 min limit). Bill photo malli upload cheyandi.")
+    if scan["status"] != "pending":
+        raise HTTPException(status_code=409, detail=f"Ee bill scan already '{scan['status']}' ayindi. Duplicate execution blocked.")
+
+    decision_clean = decision.lower().strip()
+    if decision_clean == "cancel":
+        storage.update_bill_scan_status(scan_id, "cancelled")
+        storage.log_audit("BILL_SCAN_CANCELLED", None, f"Cancelled bill {scan['amount']} ({scan['category']})")
+        timeline.add_event("Cancelling bill scan", "User cancelled scanned receipt. Database unchanged.", result_summary=f"Cancelled {format_currency(scan['amount'])}", duration_ms=0.2)
+        timeline.add_event("Completed successfully", "Bill scan closed cleanly.", result_summary="No expense added", duration_ms=0.1)
+        return {
+            "status": "cancelled",
+            "reply": f"Okay, cancel chesanu! Bill ({format_currency(scan['amount'])}) add cheyaledu 👍.",
+            "execution_events": timeline.events,
+            "total_duration_ms": timeline.total_duration_ms(),
+            "dashboard": build_dashboard_snapshot(),
+        }
+
+    if decision_clean != "confirm":
+        raise HTTPException(status_code=400, detail="Decision must be 'confirm' or 'cancel'.")
+
+    chosen_cat = scan["category"]
+    if category_override:
+        matched = next((c for c in CATEGORIES if c.lower() == category_override.strip().lower()), None)
+        if matched:
+            chosen_cat = matched
+
+    # IMPORTANT: Never bypass the > Rs.300 / over-budget approval gate!
+    add_res = tool_add_expense(
+        amount=float(scan["amount"]),
+        category=chosen_cat,
+        note=str(scan["note"]),
+        merchant=scan.get("merchant"),
+        bypass_approval_check=False,
+    )
+    if not add_res.get("ok"):
+        raise HTTPException(status_code=409, detail=add_res.get("error", "Could not process scanned bill."))
+
+    storage.update_bill_scan_status(scan_id, "confirmed")
+
+    if add_res.get("requires_approval"):
+        apr = add_res["approval_request"]
+        timeline.add_event(
+            "Calling add_expense()",
+            "Bill amount exceeds ₹300 or remaining budget; routed to Phase 1 Approval Gate.",
+            tool_name="add_expense()",
+            result_summary=add_res["summary"],
+            duration_ms=add_res["duration_ms"],
+        )
+        timeline.add_event(
+            "Waiting for user approval",
+            "Database still untouched. Approve on the Approval Card to save this bill.",
+            status="waiting_approval",
+            result_summary=f"Pending {format_currency(apr['amount'])} ({apr['category']}) | Projected remaining: {format_currency(apr['projected_remaining'])}",
+            duration_ms=0.2,
+        )
+        reply = (
+            f"Careful! Scanned bill ({format_currency(apr['amount'])}) mee remaining balance ({format_currency(apr['current_remaining'])}) exceed avuthundi. Kindha Approval Card lo CONFIRM chesthene add chesthanu."
+            if apr["exceeds_budget"]
+            else f"Bill confirmed, kani {format_currency(apr['amount'])} idi {format_currency(APPROVAL_THRESHOLD_RS)} kanna ekkuva! Kindha unna Approval Card lo APPROVE click chesthe save chesthanu."
+        )
+        return {
+            "status": "requires_approval",
+            "reply": reply,
+            "approval_request": apr,
+            "execution_events": timeline.events,
+            "total_duration_ms": timeline.total_duration_ms(),
+            "dashboard": build_dashboard_snapshot(),
+        }
+
+    tx = add_res["transaction"]
+    timeline.add_event("Calling add_expense()", f"Saved scanned bill TX #{tx['id']} ({tx['category']}).", tool_name="add_expense()", result_summary=add_res["summary"], duration_ms=add_res["duration_ms"])
+    upd = tool_budget_status()
+    safe_res = tool_safe_to_spend_today(upd["data"])
+    timeline.add_event("Calling safe_to_spend_today()", "Recalculated daily safe spend.", tool_name="safe_to_spend_today()", result_summary=safe_res["summary"], duration_ms=safe_res["duration_ms"])
+    timeline.add_event("Completed successfully", "Scanned bill saved and dashboard updated.", result_summary=upd["summary"], duration_ms=0.1)
+
+    dashboard = build_dashboard_snapshot()
+    active_alerts = dashboard.get("alerts", [])
+    fresh_keys = set(storage.mark_alerts_seen([a["key"] for a in active_alerts]))
+    return {
+        "status": "added",
+        "transaction": tx,
+        "reply": (
+            f"Bill saved! '{tx['note']}' ki {format_currency(tx['amount'])} ({tx['category']}) add chesanu ✅. "
+            f"Remaining balance: {format_currency(upd['data']['remaining_balance'])} | "
+            f"Safe-to-spend today: {format_currency(safe_res['data']['daily_allowance'])}/day."
+        ),
+        "execution_events": timeline.events,
+        "total_duration_ms": timeline.total_duration_ms(),
+        "proactive_alerts": [a for a in active_alerts if a["key"] in fresh_keys],
+        "dashboard": dashboard,
+    }
+
+
+# ==============================================================================
 # FastAPI App & Routes
 # ==============================================================================
 
-app = FastAPI(title="ArthaSaathi AI Budget Assistant", version="2.0.0-phase2")
+app = FastAPI(title="ArthaSaathi AI Budget Assistant", version="3.0.0-phase3")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"])
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 class ChatRequest(BaseModel):
@@ -1691,6 +2262,17 @@ class DirectExpenseRequest(BaseModel):
     note: str = Field(default="Expense", min_length=1, max_length=120)
 
 
+class BillScanRequest(BaseModel):
+    image_base64: str = Field(..., min_length=16, max_length=6_000_000)
+    mime_type: str = Field(..., min_length=6, max_length=60)
+    filename: Optional[str] = Field(default=None, max_length=120)
+
+
+class BillConfirmRequest(BaseModel):
+    decision: str = Field(..., pattern="^(confirm|cancel)$")
+    category: Optional[str] = Field(default=None, max_length=40)
+
+
 @app.exception_handler(Exception)
 async def safe_global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     if isinstance(exc, HTTPException):
@@ -1700,7 +2282,12 @@ async def safe_global_exception_handler(request: Request, exc: Exception) -> JSO
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request=request, name="index.html", context={"initial_dashboard": build_dashboard_snapshot()})
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"initial_dashboard": build_dashboard_snapshot()},
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/health")
@@ -1708,7 +2295,7 @@ async def health() -> Dict[str, Any]:
     gs = get_gemini_status()
     return {
         "status": "ok",
-        "phase": 2,
+        "phase": 3,
         "storage_mode": storage.storage_mode,
         "is_persistent": storage.is_persistent,
         "gemini_configured": gs["configured"],
@@ -1752,6 +2339,24 @@ async def undo_last_expense_endpoint() -> Dict[str, Any]:
         "total_duration_ms": timeline.total_duration_ms(),
         "dashboard": build_dashboard_snapshot(),
     }
+
+
+@app.post("/api/bills/scan")
+async def scan_bill_endpoint(payload: BillScanRequest) -> Dict[str, Any]:
+    return await process_bill_scan(
+        image_base64=payload.image_base64,
+        mime_type=payload.mime_type,
+        filename=payload.filename,
+    )
+
+
+@app.post("/api/bills/{scan_id}/confirm")
+async def confirm_bill_endpoint(scan_id: str, payload: BillConfirmRequest) -> Dict[str, Any]:
+    return process_bill_confirmation(
+        scan_id=scan_id,
+        decision=payload.decision,
+        category_override=payload.category,
+    )
 
 
 @app.post("/api/expenses")
